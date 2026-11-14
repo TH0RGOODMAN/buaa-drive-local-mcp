@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "buaa-drive-local-mcp"
+version = "0.1.0a1"
+description = "Unofficial scoped MCP and CLI for AnyShare Windows sync directories"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["mcp==1.30.0"]
+classifiers = ["Development Status :: 3 - Alpha", "Operating System :: Microsoft :: Windows", "Programming Language :: Python :: 3.12"]
+
+[project.optional-dependencies]
+dev = ["pytest>=9,<10", "build>=1.2,<2"]
+
+[project.scripts]
+buaa-drive = "buaa_drive_local.cli:main"
+buaa-drive-mcp = "buaa_drive_local.server:main"
+buaa-drive-setup = "buaa_drive_local.setup:main"
+buaa-drive-acceptance = "buaa_drive_local.acceptance:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

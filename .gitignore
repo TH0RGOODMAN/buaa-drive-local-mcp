@@ -1,0 +1,16 @@
+.venv/
+.local/
+private/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.cookie
+*.har
+*.log
+*.backup
+*.pending
+*receipt*.json
+*acceptance*.json
