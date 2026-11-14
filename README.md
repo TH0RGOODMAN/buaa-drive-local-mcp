@@ -53,3 +53,11 @@ pwsh -NoProfile -File .\Start-CLI.ps1 list
 测试仅虚构文件；在工位运行时将临时目录显式指定到受保护且不参与同步的位置。没有声称Linux或所有客户端版本通过。
 
 详见[安全与边界](docs/SECURITY.md)、[实现来源](docs/PROVENANCE.md)。文件返回给云端模型时可能进入模型请求；目录约束不是对恶意本地进程的操作系统沙箱。
+
+## 下载与验证记录
+
+- [GitHub仓库](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp)
+- [Alpha下载](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases)
+- [Windows自动测试](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/actions)
+
+下载wheel后，在独立Python3.12环境执行 `python -m pip install <下载的.whl路径>`，再按部署说明配置本机路径与保护。也可下载源码按前文安装。初次线上测试112通过、1条件跳过，安装与构建成功；客户端现场验证仍限已记录的两台Windows机器和虚构目录。
