@@ -1,63 +1,130 @@
-# 北航云盘本机 MCP / CLI
+# 北航云盘 MCP / CLI
 
-非官方Windows接入实验版。复用已登录的官方客户端，在**明确配置的同步目录**内查找、读取、新建和更新Markdown/TXT，并核对客户端状态。与学校及爱数无隶属或背书关系。
+[![Windows CI](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/actions/workflows/tests.yml/badge.svg)](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/actions/workflows/tests.yml)
+[![Alpha](https://img.shields.io/badge/release-v0.1.0--alpha.1-orange)](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases/tag/v0.1.0-alpha.1)
+[![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-本项目独立实现；不包含厂商客户端、账号凭据或个人文件。不是完整远端云盘API。首个Alpha版本为0.1.0a1；MIT许可证见[LICENSE](LICENSE)。
+**让支持 MCP 的 AI 客户端在北航云盘同步目录中查找、读取和更新文本。**
 
-## 当前能力
+`buaa-drive-local-mcp` 提供 Windows 本地 MCP 服务和命令行工具，复用已登录的官方北航云盘客户端完成同步。适用于已配置目录中的 Markdown / TXT 文件，例如查找项目笔记、读取材料摘要或更新文档。
 
-七工具：`list_directory`、`search_files`、`read_text`、`create_directory`、`write_text`、`sync_status`、`refresh_file`。没有删除或分享工具。配置逐根默认只读，覆盖要求完整原始SHA-256并保留旧版备份。默认小文本上限128KiB。
+[下载 Alpha](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases/tag/v0.1.0-alpha.1) · [部署指南](docs/DEPLOYMENT.md) · [兼容性](docs/COMPATIBILITY.md) · [安全说明](docs/SECURITY.md) · [更新日志](CHANGELOG.md)
 
-已配置目录的这些操作使用命令或MCP，无需AI操控鼠标。首次登录、验证码、加密解锁仍由用户本地处理。客户端Latest和本地/缓存一致不等于独立云端验证。
+## 功能
 
-## 安装
+以下七项操作均可通过 MCP 或 CLI 调用，支持范围内的日常操作无需控制鼠标。
 
-使用Windows、Python3.12及已登录/运行的官方客户端。将代码放在你选择的工作目录；个人资料、配置、缓存和备份遵守该机保护规则。
+| MCP 工具 | CLI 命令 | 用途 |
+|---|---|---|
+| `list_directory` | `list` | 列出配置目录中的文件和子目录 |
+| `search_files` | `find` | 按文件名查找已映射内容 |
+| `read_text` | `read` | 读取小文本，必要时通过官方客户端获取占位文件 |
+| `create_directory` | `mkdir` | 在允许写入的目录中新建子目录 |
+| `write_text` | `write` | 新建文本，或校验原文件摘要后更新并保留旧版备份 |
+| `sync_status` | `status` | 查询单文件的客户端状态，比对本地与缓存内容 |
+| `refresh_file` | `refresh` | 请求官方客户端刷新单个小文件，遇到未同步修改或版本冲突时停止 |
+
+访问范围由本地配置限定，根目录默认只读，写入需逐根开启。文本默认上限为 **128 KiB**；更新已有文件需要完整的 `expected_sha256`，摘要不匹配时拒绝覆盖。
+
+## 环境要求
+
+- **Windows + Python 3.12**。当前验证范围见[兼容性文档](docs/COMPATIBILITY.md)。
+- **官方北航云盘客户端已登录并保持运行**，已配置本地同步目录及对应缓存目录。
+- **独立的工具状态目录**，不参与同步，与同步根、缓存根分离，并与本地同步根位于同一卷。
+
+首次登录、验证码和存储解锁由使用者在本地完成。
+
+## 快速开始
+
+### 1. 安装
+
+获取源码后，在项目目录中创建独立 Python 环境：
 
 ```powershell
+git clone https://github.com/TH0RGOODMAN/buaa-drive-local-mcp.git
+cd buaa-drive-local-mcp
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
 ```
 
-安装不修改客户端同步映射，不获取登录凭据。若没有`py`，使用已有Python3.12可执行文件。不要为脚本关闭系统安全策略。
+也可从 [Releases](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases/tag/v0.1.0-alpha.1) 下载 wheel，使用虚拟环境中的 Python 安装：
 
-## 首次配置及验收
+```powershell
+.\.venv\Scripts\python.exe -m pip install 'E:\ExampleData\Downloads\buaa_drive_local_mcp-0.1.0a1-py3-none-any.whl'
+```
 
-详见[两台电脑部署与验收](docs/DEPLOYMENT.md)。配置向导要求选择已存在的同步根，以及独立工具状态目录；仅创建新的虚构测试子目录，不读取原有文档。
+示例路径需替换为实际路径。没有 `py` 启动器时，直接使用已安装的 Python 3.12 可执行文件。当前安装包通过 GitHub Releases 分发。
+
+### 2. 配置测试目录
+
+先准备符合环境要求的工具状态目录，再运行向导：
 
 ```powershell
 .\.venv\Scripts\buaa-drive-setup.exe --storage-root 'E:\ExampleData\ToolState'
 ```
 
-默认只允许虚构资料测试标记，不证明加密。真实资料必须另行配置本机保护命令并核验缓存位置；没有保护配置时程序拒绝访问。工位既有Vault规则应保持，不用测试标记替代。
+向导会询问已有本地同步根、对应缓存目录及缓存相对路径。它只在指定映射中新建随机名称的虚构测试子目录，不读取原有文档。
 
-每次调用需配置`BUAA_DRIVE_CONFIG_DIR`和`BUAA_DRIVE_GUARD`，向导会生成只含本机路径/保护参数的`Start-CLI.ps1`和`Start-MCP.ps1`。不要公开生成的状态目录。
+默认 `synthetic_marker` 模式只允许访问该测试目录，**不能证明存储已加密，也不能开启真实资料访问**。接入真实目录前，须配置本机保护检查命令，并核验同步、缓存和状态目录的保护范围，详见[部署与验收](docs/DEPLOYMENT.md)和[安全说明](docs/SECURITY.md)。
+
+### 3. 检查与使用
+
+配置成功后，在工具状态目录中执行生成的启动器：
 
 ```powershell
-# 在向导生成的状态目录里
+cd E:\ExampleData\ToolState
 pwsh -NoProfile -File .\Start-CLI.ps1 doctor
 pwsh -NoProfile -File .\Start-CLI.ps1 list
+pwsh -NoProfile -File .\Run-Acceptance.ps1
 ```
 
-若本机没有pwsh，可用本机允许的Windows PowerShell执行脚本，或根据生成说明直接设置环境后调用Python；不要绕过执行策略。MCP客户端的服务命令指向生成启动器，设置启动超时30秒、工具超时60秒。
+`Run-Acceptance.ps1` 使用虚构文件检查读写、冲突拒绝、备份、客户端同步状态及 MCP 协议，并将回执保存在状态目录。生成的配置和启动器包含本机路径与保护参数，应保留在部署环境内。
 
-## 验证与发布范围
+没有 `pwsh` 时，可使用本机执行策略允许的 Windows PowerShell，或按生成启动器的环境配置直接调用 Python 模块。
 
-原工位版已通过74项核心测试及7工具实际调用；公开候选的测试与安装结果见[兼容范围](docs/COMPATIBILITY.md)。两机已分别完成虚构范围设备及独立Codex CLI验收，同一虚构文件往返摘要一致；不能扩展到所有目录或客户端版本。
+## 连接 MCP 客户端
+
+服务使用 **stdio** 传输。将客户端启动命令指向向导生成的 `Start-MCP.ps1`。采用 `mcpServers` JSON 格式的客户端可参考：
+
+```json
+{
+  "mcpServers": {
+    "buaa-drive-local": {
+      "command": "pwsh",
+      "args": [
+        "-NoProfile",
+        "-File",
+        "E:\\ExampleData\\ToolState\\Start-MCP.ps1"
+      ]
+    }
+  }
+}
+```
+
+将示例路径替换为本机生成的启动器路径；其他客户端按其配置格式填写相同命令和参数。客户端支持超时设置时，建议启动超时 **30 秒**、工具调用超时 **60 秒**。
+
+保存并重新加载连接后，可以试用：“列出 workspace 中的文件，并读取验收文件。”实际工具调用通过后，再开始使用。部署验收通过与 AI 客户端已加载服务是两个独立检查步骤。
+
+## 使用范围
+
+- 文件查找覆盖已配置的同步目录。当前未提供全盘远端搜索、删除、分享或认证自动化。
+- 写入成功表示本地回读通过；云盘同步由官方客户端处理。`Latest` 和本地/缓存摘要一致是客户端观测结果，不能独立证明服务端内容为最新版本。
+- CLI / MCP 访问前均执行保护检查；配置缺失、检查失败或状态未知时拒绝资料读写。目录约束适用于可信本地工作区，不能替代操作系统沙箱。
+- 文件内容通过 MCP 返回给 AI 客户端。使用云端模型时，内容可能进入模型请求，应只提供当前任务获准处理的材料。
+
+## 开发与验证
+
+在**源码项目目录**中安装开发依赖并运行测试：
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install '.[dev]'
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-测试仅虚构文件；在工位运行时将临时目录显式指定到受保护且不参与同步的位置。没有声称Linux或所有客户端版本通过。
+测试使用虚构样例，临时目录应符合本机保护要求并位于同步范围之外。Windows 自动测试、安装和包构建已通过；官方客户端现场验证及单文件同步结果见[验证记录](docs/COMPATIBILITY.md)。
 
-详见[安全与边界](docs/SECURITY.md)、[实现来源](docs/PROVENANCE.md)。文件返回给云端模型时可能进入模型请求；目录约束不是对恶意本地进程的操作系统沙箱。
+问题反馈请提供版本、错误代码和脱敏的最小复现，见 [Issues](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/issues)。
 
-## 下载与验证记录
+## 许可证
 
-- [GitHub仓库](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp)
-- [Alpha下载](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases)
-- [Windows自动测试](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/actions)
-
-下载wheel后，在独立Python3.12环境执行 `python -m pip install <下载的.whl路径>`，再按部署说明配置本机路径与保护。也可下载源码按前文安装。初次线上测试112通过、1条件跳过，安装与构建成功；客户端现场验证仍限已记录的两台Windows机器和虚构目录。
+代码采用 [MIT 许可证](LICENSE)。本项目为独立实现的非官方工具，与北京航空航天大学及爱数不存在隶属或背书关系；仓库不包含厂商客户端文件、账号凭据或个人材料。接口研究来源见[实现来源](docs/PROVENANCE.md)。
