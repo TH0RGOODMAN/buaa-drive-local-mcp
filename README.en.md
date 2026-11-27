@@ -8,53 +8,47 @@
 
 **[简体中文](README.md)** · English
 
-**Scoped, safety-first local MCP server and CLI for BUAA Cloud Drive (AnyShare) Windows sync directories.**
+**Scoped, zero-mouse local MCP server and CLI for BUAA Cloud Drive (AnyShare) Windows sync and direct cloud-cache directories.**
 
-`buaa-drive-local-mcp` bridges MCP-capable AI clients (Claude Desktop, Cursor, Codex, Antigravity, etc.) to explicitly authorized local sync directories managed by the official BUAA Cloud Drive (AnyShare) Windows desktop client — without reading user credentials, scraping browser sessions, or injecting mouse/keyboard input.
-
----
-
-## Why This Exists
-
-Pointing generic filesystem MCP servers directly at an AnyShare desktop sync folder runs into three practical hazards on Windows:
-
-1. **Zero-byte cloud placeholders**: Unhydrated files appear locally as `0`-byte files, causing naive tools to misread them as empty or overwrite cloud documents with empty content.
-2. **Lost NTFS `:docId` identity on `os.replace`**: AnyShare tracks object identity via NTFS Alternate Data Streams (`:docId`). Standard temp-file rename (`os.replace`) strips target ADS streams and breaks client sync tracking.
-3. **Unbounded directory access & silent write races**: Exposing a full cloud drive root risks leaking unrelated personal files or clobbering concurrent remote edits.
-
-`buaa-drive-local-mcp` solves all three:
-- Hydrates small placeholder files on demand through the official desktop client's fixed loopback endpoints (`127.0.0.1:10081` `GetInfoByPath` & `RequestDownloadFile`, with proxy bypass and redirect blocking).
-- Uses Win32 `ReplaceFileW` for atomic updates that **preserve NTFS `:docId` streams**, enforce full `expected_sha256` optimistic concurrency preconditions, and retain verified pre-update backups on the same volume.
-- Enforces an owner-configured local protection gate (`BUAA_DRIVE_GUARD`) before reading config or touching any path, walks every ancestor via `lstat()` to block symlinks/junctions/reparse points, and never leaks host absolute paths or `gns://` object IDs to the model.
+`buaa-drive-local-mcp` connects MCP-capable AI agents (Codex, Claude Code, Cursor, Antigravity, etc.) to explicitly authorized directories managed by the official BUAA Cloud Drive (AnyShare) Windows desktop client — without reading user credentials, scraping browser sessions, or falling back to brittle GUI/mouse automation.
 
 ---
 
-## MCP Tools & CLI Commands
+## Key Capabilities (`v0.3.0a1`)
+
+1. **On-Demand Cloud Placeholder Hydration**: Automatically detects `0`-byte AnyShare cloud placeholders and hydrates them via the official client's fixed loopback endpoints (`127.0.0.1:10081` `GetInfoByPath` & `RequestDownloadFile`) while blocking accidental empty-file overwrites.
+2. **NTFS `:docId`-Preserving Atomic Edits**: Uses Win32 `ReplaceFileW` with mandatory `expected_sha256` optimistic concurrency locks and verified same-volume backups, offering both full `write_text` and surgical `edit_text` (CRLF/LF-preserving with `dry_run` unified diff previews).
+3. **Dual Root Modes (`synced` & `cache_only`) + Binary File Staging**: Supports paired local sync folders (`synced`) as well as unmapped cloud folders inside AnyShare's `ShareCache` (`cache_only`), streaming `.zip`, `.pdf`, `.docx`, `.xlsx`, `.pptx`, and image files via authorized `transfer_roots` (`stage_in_file` / `export_file`) with zero LLM context bloat and upfront sync-blacklist (`sync_excluded_extensions`) guards.
+4. **Zero-PowerShell Native Startup & `--read-only` Mode**: Direct `buaa-drive-mcp.exe --state-dir <path>` execution (plus generated `.cmd` and `.ps1` launchers) avoids PowerShell cold-start overhead and Windows `Restricted` ExecutionPolicy failures.
+
+---
+
+## 16 MCP Tools & CLI Commands
 
 | MCP Tool | CLI Command | Mode | Description |
 |---|---|---|---|
-| `list_roots` | `roots` | Read-only | Inspect configured root aliases, write permissions, extension/byte limits, and optional `127.0.0.1:10081` reachability |
-| `list_directory` | `list` | Read-only | Paginated directory snapshot within an authorized sync root |
-| `search_files` | `find` | Read-only | Bounded filename search without reading file bodies |
-| `read_text` | `read` | Read-only | Read UTF-8 / UTF-16 text (default `.md` / `.txt`, up to 128 KiB), hydrating 0-byte placeholders when needed |
-| `create_directory` | `mkdir` | Write | Create a single new subdirectory inside a root explicitly marked `writable: true` |
-| `write_text` | `write` | Protected Write | Create a new UTF-8 file, or update an existing file with mandatory `expected_sha256` verification and backup retention |
-| `sync_status` | `status` | Read-only | Observe client sync state (`Latest`, etc.) and verify `:docId` + local/cache SHA-256 agreement |
-| `refresh_file` | `refresh` | Cache Refresh | Request targeted cache refresh for one small file while refusing unsynced local edit conflicts |
-| — | `doctor` | Local Check | CLI diagnostic for local guard policy, root bindings, and optional loopback reachability |
+| `health_check` | `health` / `doctor` | Read-only | Single-call readiness check for guard policy, roots, staging, and `127.0.0.1:10081` reachability |
+| `list_roots` | `roots` | Read-only | Discover `synced`/`cache_only` roots, `transfer_roots`, write/binary flags, sync exclusions, and byte caps |
+| `list_directory` | `list` | Read-only | Paginated directory snapshot (`sort_by='name'\|'size'\|'mtime'`, `include_details`) |
+| `directory_tree` | `tree` | Read-only | Bounded recursive JSON directory tree (`depth`, `exclude_patterns`) in one call |
+| `search_files` | `find` | Read-only | Filename substring/glob search with `extensions` filter and bounded local `content_query` grep |
+| `get_file_info` | `info` | Read-only | Detailed metadata & streaming SHA-256 for any file/folder (including `.zip`/`.pdf`/`.docx`) |
+| `read_text` | `read` | Read-only | Read UTF-8/UTF-16 text (auto-hydrating placeholders), with optional line slicing + full-file `sha256` |
+| `read_multiple_files` | `read-many` | Read-only | Batch-read up to 10 permitted text files with isolated per-file error reporting |
+| `create_directory` | `mkdir` | Write | Create subdirectories inside writable roots (`parents=true`, `exist_ok=true`) |
+| `write_text` | `write` | Protected Write | Create UTF-8 text or atomically replace with `expected_sha256`, `:docId` ADS retention, and backup |
+| `edit_text` | `edit` | Protected Write | Surgical multi-hunk `old_text -> new_text` edits with `expected_sha256` and `dry_run` diff preview |
+| `stage_in_file` | `stage-in` | Protected Write | Stream binary/text files from an authorized `transfer_root` into a writable drive root |
+| `export_file` | `export` | Local Export | Hydrate (if placeholder) and stream-export drive files into a writable `transfer_root` |
+| `sync_status` | `status` | Read-only | Observe AnyShare client state (`Latest`, etc.) and `:docId` + local/cache SHA-256 agreement |
+| `wait_for_sync` | `wait` | Read-only | Bounded `1..60s` wait until client state reaches `Latest` (handling transient ADS snapshot races) |
+| `refresh_file` | `refresh` | Cache Refresh | Request targeted cache refresh for one file while refusing unsynced local edit conflicts |
 
-All MCP tools include complete MCP v2 `ToolAnnotations` (`read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint=False`) and set `CallToolResult.is_error = True` on policy, scope, or hash-conflict errors while returning structured JSON error codes.
+Also includes RFC 6570 MCP Resource template `buaa-drive://{root}/{+path}`, guided prompt `buaa_drive_zero_mouse_workflow`, and `--read-only` mode (which strips all mutating tools from `tools/list`).
 
 ---
 
 ## Quick Start
-
-### Requirements
-- **Windows 10/11** with **Python 3.11, 3.12, or 3.13**
-- Official **BUAA Cloud Drive (AnyShare) Windows desktop client** signed in and running locally
-- A dedicated non-synced **tool state directory** on the **same volume** as your local sync root
-
-### Installation & Synthetic Sandbox Setup
 
 ```powershell
 git clone https://github.com/TH0RGOODMAN/buaa-drive-local-mcp.git
@@ -66,33 +60,31 @@ py -3 -m venv .venv
 .\.venv\Scripts\buaa-drive-setup.exe --storage-root 'E:\ExampleData\ToolState'
 ```
 
-Run local diagnostics and end-to-end synthetic acceptance:
+Verify locally without altering Windows PowerShell ExecutionPolicy:
 
-```powershell
-cd E:\ExampleData\ToolState
-pwsh -NoProfile -File .\Start-CLI.ps1 doctor --check-client
-pwsh -NoProfile -File .\Run-Acceptance.ps1
+```cmd
+cd /d E:\ExampleData\ToolState
+.\Start-CLI.cmd health
+.\Run-Acceptance.cmd
 ```
 
-### MCP Client Configuration
+### Recommended MCP Client Configuration
 
 ```json
 {
   "mcpServers": {
     "buaa-drive-local": {
-      "command": "pwsh",
+      "command": "E:\\Path\\To\\buaa-drive-local-mcp\\.venv\\Scripts\\buaa-drive-mcp.exe",
       "args": [
-        "-NoProfile",
-        "-File",
-        "E:\\ExampleData\\ToolState\\Start-MCP.ps1"
+        "--state-dir",
+        "E:\\ExampleData\\ToolState"
       ]
     }
   }
 }
 ```
 
-> [!NOTE]
-> The default `synthetic_marker` guard generated by `buaa-drive-setup` only authorizes the newly created `AI-Access-Test-*` folder and does **not** prove disk encryption. Real workspaces require an explicit owner-configured `command` guard policy — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/SECURITY.md](docs/SECURITY.md).
+Pass `"--read-only"` in `args` to expose only the 10 read-only tools.
 
 ---
 
@@ -106,4 +98,4 @@ pwsh -NoProfile -File .\Run-Acceptance.ps1
 
 ## License & Disclaimer
 
-Released under the [MIT License](LICENSE). This is an independent, unofficial local integration tool and is not affiliated with or endorsed by Beihang University (BUAA) or AISHU (AnyShare). No vendor binaries, credentials, or personal documents are included in this repository.
+Released under the [MIT License](LICENSE). Independent, unofficial local integration tool; not affiliated with or endorsed by Beihang University (BUAA) or AISHU (AnyShare).

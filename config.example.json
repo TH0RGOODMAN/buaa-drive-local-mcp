@@ -4,22 +4,44 @@
     "allowed_base_paths": [
       "E:\\ExampleData\\Sync",
       "E:\\ExampleData\\Cache",
+      "E:\\ExampleData\\Transfer",
       "E:\\ExampleData\\ToolState"
     ]
   },
   "roots": {
     "workspace": {
+      "mode": "synced",
       "local_root": "E:\\ExampleData\\Sync\\Test",
       "cache_root": "E:\\ExampleData\\Cache\\ExampleAccount\\Test",
       "cache_rel_root": "ExampleAccount\\Test",
       "docid": "gns://FICTIONAL/TEST",
-      "writable": false
+      "writable": false,
+      "sync_excluded_extensions": [".zip", ".pdf", ".docx"],
+      "description": "本地同步目录（仅文本）"
+    },
+    "cloud_archive": {
+      "mode": "cache_only",
+      "cache_root": "E:\\ExampleData\\Cache\\ExampleAccount\\Archive",
+      "cache_rel_root": "ExampleAccount\\Archive",
+      "docid": "gns://FICTIONAL/ARCHIVE",
+      "writable": false,
+      "allow_binary": true,
+      "allowed_binary_extensions": [".zip", ".pdf", ".docx", ".xlsx", ".pptx", ".png"],
+      "description": "云端直连缓存目录（支持二进制归档中转）"
+    }
+  },
+  "transfer_roots": {
+    "artifacts": {
+      "path": "E:\\ExampleData\\Transfer",
+      "writable": true,
+      "description": "本机产物与回下载校验目录"
     }
   },
   "client_url": "http://127.0.0.1:10081",
   "staging_root": "E:\\ExampleData\\ToolState\\staging",
   "allowed_extensions": [".md", ".txt"],
   "max_read_bytes": 131072,
+  "max_binary_bytes": 52428800,
   "max_entries": 1000,
   "max_depth": 6
 }

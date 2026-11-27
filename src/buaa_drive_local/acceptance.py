@@ -28,7 +28,7 @@ from .core import (
     _valid_component,
     load_config,
 )
-from .runtime import ACTION_NAMES, get_access, require_protection
+from .runtime import ACTION_NAMES, bootstrap_state_dir, get_access, require_protection
 
 
 async def mcp_probe(path: str, expected_sha256: str) -> dict[str, Any]:
@@ -42,12 +42,29 @@ async def mcp_probe(path: str, expected_sha256: str) -> dict[str, Any]:
             if set(names) != ACTION_NAMES:
                 raise AccessError("mcp_failed", "MCP 工具集合未通过核验。")
 
+            health_call = await session.call_tool("health_check", {"check_client": False})
+            health_value = health_call.structured_content or json.loads(
+                next(b.text for b in health_call.content if b.type == "text")
+            )
+            if health_call.is_error or health_value.get("ok") is False:
+                raise AccessError("mcp_failed", "MCP 健康自检未通过。")
+
             roots_call = await session.call_tool("list_roots", {})
             roots_value = roots_call.structured_content or json.loads(
                 next(b.text for b in roots_call.content if b.type == "text")
             )
             if roots_call.is_error or not any(r.get("alias") == "workspace" for r in roots_value.get("roots", [])):
                 raise AccessError("mcp_failed", "MCP 目录别名元数据核验失败。")
+
+            info_call = await session.call_tool(
+                "get_file_info",
+                {"root": "workspace", "path": path, "query_client": False},
+            )
+            info_value = info_call.structured_content or json.loads(
+                next(b.text for b in info_call.content if b.type == "text")
+            )
+            if info_call.is_error or info_value.get("sha256") != expected_sha256:
+                raise AccessError("mcp_failed", "MCP 文件元数据摘要核验失败。")
 
             result = await session.call_tool("read_text", {"root": "workspace", "path": path})
             value = result.structured_content or json.loads(
@@ -57,6 +74,19 @@ async def mcp_probe(path: str, expected_sha256: str) -> dict[str, Any]:
                 raise AccessError("mcp_failed", "MCP 读取未通过。")
             if value.get("sha256") != expected_sha256:
                 raise AccessError("mcp_failed", "MCP 读取内容摘要与预期版本不一致。")
+
+            dry_edit = await session.call_tool(
+                "edit_text",
+                {
+                    "root": "workspace",
+                    "path": path,
+                    "edits": [{"old_text": "Version: 2", "new_text": "Version: 2-preview"}],
+                    "expected_sha256": expected_sha256,
+                    "dry_run": True,
+                },
+            )
+            if dry_edit.is_error:
+                raise AccessError("mcp_failed", "MCP 干跑局部编辑预览未通过。")
 
             rejected = await session.call_tool("read_text", {"root": "workspace", "path": "../outside.md"})
             if not rejected.is_error:
@@ -75,7 +105,7 @@ async def mcp_probe(path: str, expected_sha256: str) -> dict[str, Any]:
 def refresh_synthetic_namespace(access: Any, alias: str, folder: str) -> bool:
     """Only bootstrap the setup-created, bounded fictional acceptance root."""
     root = access._root(alias)
-    if not root.local.name.startswith("AI-Access-Test-"):
+    if root.local is None or not root.local.name.startswith("AI-Access-Test-"):
         raise AccessError("refresh_denied", "只允许向导新建的虚构测试目录刷新。")
     if not folder.startswith("acceptance-") or not _valid_component(folder):
         raise AccessError("refresh_denied", "只允许本次新建的验收子目录。")
@@ -201,10 +231,11 @@ def wait_for_client_sync(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="在新建虚构子目录中验收本机 CLI/MCP 和客户端同步")
-    parser.add_argument("--output", required=True, help="回执文件放工具状态目录，不放同步目录")
+    parser.add_argument("--state-dir", default=None, help="本机受保护工具状态目录（可选，自动生成验收回执文件名）")
+    parser.add_argument("--output", default=None, help="回执文件放工具状态目录，不放同步目录")
     parser.add_argument("--wait-seconds", type=int, default=90)
     args = parser.parse_args(argv)
-    output = Path(args.output).absolute()
+
     receipt: dict[str, Any] = {
         "schema": 1,
         "device_id": uuid.uuid4().hex[:12],
@@ -216,14 +247,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "passed": False,
         "cloud_independently_verified": False,
     }
+    output: Path | None = None
     try:
+        bootstrap_state_dir(args.state_dir)
         require_protection()
-        output = _absolute_path(str(output))
+        state = Path(os.environ["BUAA_DRIVE_CONFIG_DIR"]).resolve()
+        if args.output is not None:
+            output = _absolute_path(str(Path(args.output).absolute()))
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            output = state / f"acceptance-{stamp}-{uuid.uuid4().hex[:6]}.json"
         if not _valid_component(output.name):
             raise AccessError("output_denied", "回执文件名无效。")
         _inspect_ancestors(output.parent)
         access = get_access()
-        state = Path(os.environ["BUAA_DRIVE_CONFIG_DIR"]).resolve()
         if output.parent.resolve() != state or output.exists():
             raise AccessError("output_denied", "回执需是工具状态目录内的新文件。")
         alias = "workspace"
@@ -291,7 +328,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             error=getattr(exc, "code", "acceptance_error"),
             message=getattr(exc, "message", "验收未完成，请保留文件并核对本机配置。"),
         )
-    if "BUAA_DRIVE_CONFIG_DIR" in os.environ:
+    if output is not None and "BUAA_DRIVE_CONFIG_DIR" in os.environ:
         try:
             require_protection()
             state = Path(os.environ["BUAA_DRIVE_CONFIG_DIR"]).resolve()

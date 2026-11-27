@@ -38,6 +38,10 @@ def ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def cmd_quote(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
 def synthetic_guard(storage: Path) -> dict[str, Any]:
     """Reuse only an intact marker from an unfinished setup; never overwrite it."""
     marker = storage / ".synthetic-workspace-marker"
@@ -135,6 +139,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Start-CLI.ps1",
             "Start-MCP.ps1",
             "Run-Acceptance.ps1",
+            "Start-CLI.cmd",
+            "Start-MCP.cmd",
+            "Run-Acceptance.cmd",
             "setup-receipt.json",
         )
         if any((storage / name).exists() for name in generated_files):
@@ -237,9 +244,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         with (storage / "guard.json").open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(guard, ensure_ascii=False, indent=2))
 
-        # No secret values, no global profile/environment mutation, no policy bypass.
-        # Protection is enforced inside cli/server/acceptance before any file/config read.
-        prefix = (
+        # No secret values, no global profile/environment mutation, no execution policy bypass.
+        # Both native .cmd launchers (zero PowerShell ExecutionPolicy dependency) and .ps1 launchers are generated.
+        ps_prefix = (
             "$ErrorActionPreference = 'Stop'\n"
             "$env:PYTHONIOENCODING = 'utf-8'\n"
             "$env:PYTHONUTF8 = '1'\n"
@@ -250,17 +257,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             "$env:TMP = $env:TEMP\n"
         )
 
-        def new_script(name: str, body: str) -> None:
+        def new_ps_script(name: str, body: str) -> None:
             with (storage / name).open("x", encoding="utf-8-sig") as stream:
-                stream.write(prefix + body)
+                stream.write(ps_prefix + body)
+
+        def new_cmd_script(name: str, module_name: str, tail: str = "%*") -> None:
+            cmd_body = (
+                "@echo off\r\n"
+                "setlocal\r\n"
+                "set \"PYTHONIOENCODING=utf-8\"\r\n"
+                "set \"PYTHONUTF8=1\"\r\n"
+                "set \"PYTHONDONTWRITEBYTECODE=1\"\r\n"
+                f"{cmd_quote(sys.executable)} -m {module_name} --state-dir {cmd_quote(str(storage))} {tail}\r\n"
+                "exit /b %ERRORLEVEL%\r\n"
+            )
+            with (storage / name).open("x", encoding="utf-8") as stream:
+                stream.write(cmd_body)
 
         py = ps_quote(sys.executable)
-        new_script("Start-CLI.ps1", f"& {py} -m buaa_drive_local.cli @args\nexit $LASTEXITCODE\n")
-        new_script("Start-MCP.ps1", f"& {py} -m buaa_drive_local.server\nexit $LASTEXITCODE\n")
-        new_script(
+        new_ps_script("Start-CLI.ps1", f"& {py} -m buaa_drive_local.cli @args\nexit $LASTEXITCODE\n")
+        new_ps_script("Start-MCP.ps1", f"& {py} -m buaa_drive_local.server @args\nexit $LASTEXITCODE\n")
+        new_ps_script(
             "Run-Acceptance.ps1",
             f"& {py} -m buaa_drive_local.acceptance --output (Join-Path $env:BUAA_DRIVE_CONFIG_DIR ('acceptance-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.json'))\nexit $LASTEXITCODE\n",
         )
+        new_cmd_script("Start-CLI.cmd", "buaa_drive_local.cli", "%*")
+        new_cmd_script("Start-MCP.cmd", "buaa_drive_local.server", "%*")
+        new_cmd_script("Run-Acceptance.cmd", "buaa_drive_local.acceptance", "%*")
+
         receipt = {
             "ok": True,
             "stage": "configured_only",
@@ -268,7 +292,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "guard_mode": guard["mode"],
             "synthetic_only": True,
             "device_acceptance_complete": False,
-            "next": "设置此状态目录的 BUAA_DRIVE_CONFIG_DIR / BUAA_DRIVE_GUARD 后运行 Run-Acceptance.ps1 或 buaa-drive-acceptance。",
+            "recommended_mcp": {
+                "command": sys.executable,
+                "args": ["-m", "buaa_drive_local.server", "--state-dir", str(storage)],
+            },
+            "next": "可直接运行 Start-CLI.cmd health 或 Run-Acceptance.cmd 完成本机验收（无需修改 PowerShell 执行策略）。",
         }
         with (storage / "setup-receipt.json").open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(receipt, ensure_ascii=False, indent=2))

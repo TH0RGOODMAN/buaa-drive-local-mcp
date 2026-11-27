@@ -1,69 +1,49 @@
 # 部署与验收
 
-本项目通过官方 Windows 客户端访问已配置的本地同步目录。首次部署按以下步骤安装、创建虚构测试目录并完成验收；在新的运行环境中使用时，需要重新安装和核对配置。云盘文件同步不会自动安装 CLI 或 MCP 服务。
+本项目通过官方 Windows 客户端访问已配置的本地同步目录（`synced`）或直连云缓存目录（`cache_only`）。首次部署按以下步骤安装、创建虚构测试目录并完成验收。
 
 ## 环境准备
 
-- **Windows + Python ≥ 3.11**（推荐系统常驻安装的 Python 3.11 / 3.12 / 3.13，避免使用随应用自动清理的临时沙盒解释器）；官方北航云盘客户端已登录并保持运行。登录、验证码等认证操作由用户在本地完成。
-- 一条已存在的本地同步映射，以及它在客户端缓存中的准确目录和相对路径。不要选择整个云盘、整个账户缓存或用户主目录。
-- 一个已存在、不参与云盘同步的工具状态目录。它不能与同步根或缓存根重叠，且**必须与本地同步根位于同一卷**（向导会在创建任何文件前强制核验同卷 `st_dev`），以满足 `ReplaceFileW` 原子覆盖和旧版备份要求。
-- 符合实际存储保护要求的位置和检查机制。配置、缓存、下载内容、暂存、旧版备份和回执均应遵守同一保护边界；已有保护流程继续适用。
+- **Windows 10/11 + 常驻安装的 Python 3.11 / 3.12 / 3.13**（切勿使用随桌面应用升级自动卸载的 MSIX 临时缓存 Python）；官方北航云盘客户端已登录并保持运行。
+- 一条已存在的本地同步映射及其在客户端当前活动缓存（注意核对客户端重新初始化后是否切换到带编号的新缓存目录）中的准确目录和相对路径。
+- 一个不参与云盘同步、不与同步/缓存/中转目录重叠、且**与目标目录位于同一磁盘卷**的工具状态目录（满足 `ReplaceFileW` 原子替换与备份要求）。
 
-## 安装
-
-从 [Releases](https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/releases) 下载 wheel，或克隆源码仓库后在源码目录执行：
+## 安装与向导初始化
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
-```
-
-使用 wheel 时，将第二行改为 `pip install <下载的 wheel 路径>`。没有 `py` 启动器时，直接指定本机常驻安装的 Python 可执行文件。安装过程不修改官方客户端、已有同步映射或系统执行策略。
-
-## 首次配置
-
-先建立符合上述要求的工具状态目录，再运行配置向导：
-
-```powershell
 .\.venv\Scripts\buaa-drive-setup.exe --storage-root 'E:\ExampleData\ToolState'
 ```
 
-向导会询问本地同步根、对应的缓存同步根，以及该缓存根相对客户端总缓存的路径（示例路径需替换为实际部署路径）。
+向导会在状态目录生成 `config.json`、`guard.json`、`.cmd` 启动器（`Start-CLI.cmd`、`Start-MCP.cmd`、`Run-Acceptance.cmd`）、`.ps1` 启动器及配置回执。
 
-向导只在指定映射下新建随机名称的虚构测试子目录（`AI-Access-Test-*`），不打开原有文档。它核对本地 NTFS 替代数据流（`:docId` ADS）与客户端对象身份；缓存或新目录的 ADS 尚未就绪时，最多等待 60 秒，超时后停止并保留已建目录。
+默认 `synthetic_marker` 模式仅允许虚构资料测试，不能证明磁盘加密。接入真实工作目录前，须配置可信的 `command` 保护核验命令（详见 [访问边界与保护](SECURITY.md)）。
 
-默认 `synthetic_marker` 模式仅允许虚构资料测试，不能证明数据加密，也不能开启真实资料访问。访问真实材料前，必须由部署者配置可信的保护检查命令（`command` 模式），并核验同步目录、缓存和状态目录的保护范围；保护参数不由模型控制。详见 [访问边界与保护](SECURITY.md)。
+## 运行本机自检与全链路验收
 
-配置成功后，状态目录中会生成 `config.json`、`guard.json`、`Start-CLI.ps1`、`Start-MCP.ps1`、`Run-Acceptance.ps1` 和配置回执。这些文件包含本地路径与保护参数，应保留在部署环境内。
+无需安装 `pwsh` 或修改 Windows PowerShell 执行策略，直接运行：
 
-## 运行验收
-
-在向导生成的状态目录中执行：
-
-```powershell
-pwsh -NoProfile -File .\Start-CLI.ps1 doctor --check-client
-pwsh -NoProfile -File .\Start-CLI.ps1 roots --check-client
-pwsh -NoProfile -File .\Run-Acceptance.ps1
+```cmd
+cd /d E:\ExampleData\ToolState
+.\Start-CLI.cmd health
+.\Start-CLI.cmd roots --check-client
+.\Run-Acceptance.cmd
 ```
-
-没有 `pwsh` 时，使用本机执行策略允许的 Windows PowerShell（`powershell.exe`），或按启动器中的环境配置直接运行 Python 模块；不要绕过执行策略。
-
-验收程序创建虚构文件，验证读取、查找、更新、摘要冲突拒绝、越界拒绝和旧版备份，等待该文件的客户端状态为 `Latest` 且本地与缓存内容一致，再通过 stdio 验证全部 8 个 MCP 工具、`list_roots` 路径脱敏以及越界调用的 `is_error=true` 标志。回执自动保存在状态目录。
-
-验收回执记录虚构相对路径、版本摘要和检查结果，不包含账号、绝对资料路径、凭据或正文。`passed=true` 表示该次部署验收通过；`host_app_loaded=false` 表示验收程序尚未验证用户实际使用的 AI 客户端是否已加载服务。
 
 ## 连接 MCP 客户端
 
-使用支持 stdio 的 MCP 客户端，将服务命令配置为本机可执行的 PowerShell，参数指向生成的 `Start-MCP.ps1`。建议设置启动超时 30 秒、工具超时 60 秒。
+推荐直接指向虚拟环境中的 `buaa-drive-mcp.exe` 并传入 `--state-dir`（零壳层启动开销、零执行策略阻碍）：
 
-按客户端支持的方式重新加载连接后，实际调用一次工具，例如：“调用 `list_roots` 查看当前授权目录，再读取验收文件并返回当前摘要。”有真实调用结果后，才算完成该客户端的接入验证。
+```json
+{
+  "mcpServers": {
+    "buaa-drive-local": {
+      "command": "E:\\Path\\To\\buaa-drive-local-mcp\\.venv\\Scripts\\buaa-drive-mcp.exe",
+      "args": ["--state-dir", "E:\\ExampleData\\ToolState"]
+    }
+  }
+}
+```
 
-## 失败与重试
-
-客户端未运行、登录失效、目录映射不对应、跨卷配置或脚本被执行策略拒绝时，停止相关步骤并保留错误信息和虚构文件。不要提取令牌、绕过登录或关闭保护检查。
-
-向导在写入配置前失败时，可核对同步后使用同一状态目录和参数重试。程序只复用完整且读取期间未变化的旧虚构标记；每次重试新建虚构目录，保留早先目录。状态目录已有 `config.json`、`guard.json`、生成的启动器或配置回执时，程序拒绝覆盖已有配置。
-
-验收同步轮询只在原等待时限内重试客户端更新 ADS 引起的 `file_changed` 快照竞争，并记录 `client_sync_transient_retries`。其他非瞬态错误立即停止。
-
-停止使用本工具时，从 MCP 客户端配置中移除对应服务项即可。原文件、同步映射和官方客户端继续保留。
+若使用 `cc-switch` 等多模型配置切换工具管理 `~/.codex/config.toml`，请同时在切换器的 MCP 数据库与 `config.toml` 中登记该服务，防止切换模型时覆盖丢失 MCP 条目。建议设置启动超时 30 秒、工具调用超时 60 秒；仅需只读访问时可在 `args` 中追加 `"--read-only"`。
