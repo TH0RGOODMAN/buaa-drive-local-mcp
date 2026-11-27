@@ -331,3 +331,80 @@ def test_acceptance_receipt_records_retry_and_truthful_completion(tmp_path, monk
         assert receipt['error'] == 'client_sync_timeout'
     else:
         assert receipt['client_sync']['cache_sha256'] == final_hash
+
+
+def test_setup_rejects_cross_volume_storage_before_creating_marker(setup_paths, monkeypatch, capsys):
+    local, cache, state, args = setup_paths
+    original_lstat = Path.lstat
+
+    def fake_lstat(self):
+        info = original_lstat(self)
+        if self == state.resolve():
+            values = list(info)
+            values[2] = info.st_dev + 999
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(Path, 'lstat', fake_lstat)
+    monkeypatch.setattr(setup, 'metadata', lambda *_: pytest.fail('must not query client'))
+    assert setup.main(args) == 1
+    assert json.loads(capsys.readouterr().out)['error'] == 'cross_volume_storage'
+    assert list(state.iterdir()) == []
+    assert list(local.iterdir()) == []
+
+
+def test_mcp_probe_real_stdio_roundtrip(tmp_path, monkeypatch):
+    import asyncio
+    import hashlib
+
+    local = tmp_path / 'AI-Access-Test-12345678'
+    cache = tmp_path / 'cache'
+    state = tmp_path / 'state'
+    staging = state / 'staging'
+    for folder in (local, cache, state, staging):
+        folder.mkdir()
+
+    body = b'# Synthetic acceptance\nVersion: 2\nToken: ' + (b'a' * 32) + b'\n'
+    (local / 'fixture.md').write_bytes(body)
+    expected_sha = hashlib.sha256(body).hexdigest()
+
+    token = 'c' * 32
+    marker = state / '.synthetic-workspace-marker'
+    marker.write_bytes((token + '\n').encode('ascii'))
+    guard = {
+        'mode': 'synthetic_marker',
+        'synthetic_only': True,
+        'marker': str(marker),
+        'expected': token,
+        'scope_roots': {
+            'local_root': str(local),
+            'cache_root': str(cache),
+            'docid': 'gns://FICTIONAL/TEST',
+        },
+    }
+    config = {
+        'synthetic_only': True,
+        'protection': {'allowed_base_paths': [str(tmp_path)]},
+        'roots': {
+            'workspace': {
+                'local_root': str(local),
+                'cache_root': str(cache),
+                'cache_rel_root': 'Example\\Test',
+                'docid': 'gns://FICTIONAL/TEST',
+                'writable': True,
+            }
+        },
+        'staging_root': str(staging),
+    }
+    (state / 'config.json').write_text(json.dumps(config), encoding='utf-8')
+    monkeypatch.setenv('BUAA_DRIVE_CONFIG_DIR', str(state))
+    monkeypatch.setenv('BUAA_DRIVE_GUARD', json.dumps(guard))
+
+    result = asyncio.run(acceptance.mcp_probe('fixture.md', expected_sha))
+    assert result['passed'] is True
+    assert result['read_sha256'] == expected_sha
+    assert result['error_semantics_verified'] is True
+    assert isinstance(result['protocol'], str) and result['protocol']
+    assert 'list_roots' in result['tools']
+
+

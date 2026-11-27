@@ -4,17 +4,44 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "buaa-drive-local-mcp"
-version = "0.1.0a1"
-description = "Unofficial scoped MCP and CLI for AnyShare Windows sync directories"
+version = "0.2.0a1"
+description = "Scoped local MCP server and CLI for BUAA Cloud Drive (AnyShare) Windows sync directories"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["mcp==1.30.0"]
-classifiers = ["Development Status :: 3 - Alpha", "Operating System :: Microsoft :: Windows", "Programming Language :: Python :: 3.12"]
+authors = [{ name = "hea1" }]
+keywords = [
+  "mcp",
+  "model-context-protocol",
+  "buaa",
+  "anyshare",
+  "cloud-drive",
+  "windows",
+  "cli",
+]
+dependencies = ["mcp>=2.0,<3"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Filesystems",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://hea1.org/"
+Repository = "https://github.com/TH0RGOODMAN/buaa-drive-local-mcp"
+Issues = "https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/issues"
+Changelog = "https://github.com/TH0RGOODMAN/buaa-drive-local-mcp/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=9,<10", "build>=1.2,<2"]
+dev = ["pytest>=8,<10", "build>=1.2,<2"]
 
 [project.scripts]
 buaa-drive = "buaa_drive_local.cli:main"
@@ -24,6 +51,9 @@ buaa-drive-acceptance = "buaa_drive_local.acceptance:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+buaa_drive_local = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

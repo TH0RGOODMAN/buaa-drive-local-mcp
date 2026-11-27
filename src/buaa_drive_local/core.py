@@ -1,6 +1,6 @@
 """Bounded access to explicitly allowed AnyShare desktop sync directories.
 
-This module uses the installed desktop client's two local endpoints.  It does
+This module uses the installed desktop client's two local endpoints. It does
 not authenticate to the remote drive, inspect browser sessions, or enumerate
 the client's full cache. The runtime must verify its configured protection
 policy before each action; allowed bases are supplied by the local owner.
@@ -19,21 +19,45 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
 
 CLIENT_URL = "http://127.0.0.1:10081"
 HYDRATION_TIMEOUT_SECONDS = 15.0
 POLL_INTERVAL_SECONDS = 0.2
-_CLIENT_STATES = {0: None, 1: "DownloadDeferred", 2: "Expired", 3: "Latest", 4: "Unsynchronized"}
+DEFAULT_EXTENSIONS: tuple[str, ...] = (".md", ".txt")
+PERMITTED_TEXT_EXTENSIONS: frozenset[str] = frozenset({
+    ".md",
+    ".markdown",
+    ".txt",
+    ".json",
+    ".jsonl",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".csv",
+    ".tsv",
+    ".rst",
+    ".tex",
+})
+_CLIENT_STATES: dict[int | None, str | None] = {
+    0: None,
+    1: "DownloadDeferred",
+    2: "Expired",
+    3: "Latest",
+    4: "Unsynchronized",
+}
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 _INVALID_CHARS = set('<>:"\\|?*')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
-_RESERVED.update(f"{prefix}{suffix}" for prefix in ("COM", "LPT")
-                 for suffix in "123456789¹²³")
+_RESERVED.update(
+    f"{prefix}{suffix}"
+    for prefix in ("COM", "LPT")
+    for suffix in "123456789¹²³"
+)
 
 
 class AccessError(Exception):
@@ -45,7 +69,7 @@ class AccessError(Exception):
         super().__init__(message)
 
 
-def _fail(code: str, message: str) -> None:
+def _fail(code: str, message: str) -> NoReturn:
     raise AccessError(code, message)
 
 
@@ -54,10 +78,13 @@ def _integer(value: Any, minimum: int, maximum: int) -> bool:
 
 
 def _valid_component(value: str) -> bool:
-    return (bool(value) and value not in {".", ".."}
-            and value[-1] not in {".", " "}
-            and not any(ord(c) < 32 or c in _INVALID_CHARS for c in value)
-            and value.split(".", 1)[0].upper() not in _RESERVED)
+    return (
+        bool(value)
+        and value not in {".", ".."}
+        and value[-1] not in {".", " "}
+        and not any(ord(c) < 32 or c in _INVALID_CHARS for c in value)
+        and value.split(".", 1)[0].upper() not in _RESERVED
+    )
 
 
 def _relative_parts(value: str, *, allow_root: bool = True) -> tuple[str, ...]:
@@ -74,7 +101,7 @@ def _relative_parts(value: str, *, allow_root: bool = True) -> tuple[str, ...]:
 
 
 def _is_reparse(info: os.stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & _REPARSE_POINT)
+    return stat.S_ISLNK(info.st_mode) or bool((getattr(info, "st_file_attributes", 0) or 0) & _REPARSE_POINT)
 
 
 def _identity(info: os.stat_result) -> tuple[int, int]:
@@ -104,8 +131,11 @@ def _absolute_path(value: Any) -> Path:
     if not isinstance(value, str):
         _fail("invalid_config", "配置必须使用明确的本机绝对路径。")
     path = Path(value)
-    if (not path.is_absolute() or value.startswith(("\\\\", "//"))
-            or not all(_valid_component(part) for part in path.parts[1:])):
+    if (
+        not path.is_absolute()
+        or value.startswith(("\\\\", "//"))
+        or not all(_valid_component(part) for part in path.parts[1:])
+    ):
         _fail("invalid_config", "不允许相对、网络、设备或包含路径跳转的配置路径。")
     return path
 
@@ -130,15 +160,29 @@ def _configured_root(value: Any, *, allowed_bases: tuple[Path, ...] | None = Non
 def _allowed_base(value: Any) -> Path:
     base = _configured_root(value)
     user_container = len(base.parts) > 1 and base.parts[1].casefold() in {"users", "home"}
-    if (len(base.parts) < 3 or base == Path.home()
-            or (user_container and len(base.parts) <= 3)):
+    if (
+        len(base.parts) < 3
+        or base == Path.home()
+        or (user_container and len(base.parts) <= 3)
+    ):
         _fail("invalid_config", "请明确指定具体工作目录，不能授权盘根、系统根或整个用户主目录。")
-    forbidden = [Path(path) for path in (os.environ.get("SystemRoot"),
-                                       os.environ.get("ProgramFiles"),
-                                       os.environ.get("ProgramFiles(x86)")) if path]
+    forbidden = [
+        Path(path)
+        for path in (
+            os.environ.get("SystemRoot"),
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+        )
+        if path
+    ]
     if os.name != "nt":
-        forbidden += [Path(path) for path in ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib64",
-                                              "/proc", "/run", "/sbin", "/sys", "/usr", "/var")]
+        forbidden += [
+            Path(path)
+            for path in (
+                "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64",
+                "/proc", "/run", "/sbin", "/sys", "/usr", "/var",
+            )
+        ]
     if any(base == item or base.is_relative_to(item) for item in forbidden):
         _fail("invalid_config", "不能将系统程序或操作系统目录授权为文件工作区。")
     return base
@@ -151,9 +195,34 @@ def _valid_docid(value: Any) -> bool:
         parsed = urlsplit(value)
     except ValueError:
         return False
-    return (parsed.scheme == "gns" and bool(parsed.netloc) and not parsed.query
-            and not parsed.fragment and "@" not in parsed.netloc and ":" not in parsed.netloc
-            and all(part not in {".", ".."} for part in parsed.path.split("/") if part))
+    return (
+        parsed.scheme == "gns"
+        and bool(parsed.netloc)
+        and not parsed.query
+        and not parsed.fragment
+        and "@" not in parsed.netloc
+        and ":" not in parsed.netloc
+        and all(part not in {".", ".."} for part in parsed.path.split("/") if part)
+    )
+
+
+def _normalize_extensions(raw: Any) -> tuple[str, ...]:
+    if raw is None:
+        return DEFAULT_EXTENSIONS
+    if not isinstance(raw, list) or not 1 <= len(raw) <= len(PERMITTED_TEXT_EXTENSIONS):
+        _fail("invalid_config", "允许读取的文本扩展名列表无效。")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            _fail("invalid_config", "文本扩展名必须是字符串。")
+        ext = item.strip().casefold()
+        if ext not in PERMITTED_TEXT_EXTENSIONS:
+            _fail("invalid_config", "包含未列入安全白名单的文件扩展名。")
+        if ext not in seen:
+            seen.add(ext)
+            normalized.append(ext)
+    return tuple(normalized)
 
 
 @dataclass(frozen=True)
@@ -168,9 +237,55 @@ class _Root:
 
 
 class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str,
-                         headers: Any, newurl: str) -> None:
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
         return None
+
+
+def make_loopback_opener() -> OpenerDirector:
+    """Create a loopback HTTP opener that ignores environment proxies and redirects."""
+    return build_opener(ProxyHandler({}), _NoRedirect())
+
+
+def query_client_path_info(relpath: str, *, timeout: float = 3.0) -> dict[str, Any]:
+    """Query GetInfoByPath on the fixed loopback AnyShare endpoint for a single path."""
+    request = Request(
+        CLIENT_URL + "/cache?method=GetInfoByPath",
+        data=json.dumps({"relPath": [relpath]}, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with make_loopback_opener().open(request, timeout=timeout) as response:
+            if response.status != 200:
+                raise ValueError("unexpected status")
+            data = response.read(65537)
+            if len(data) > 65536:
+                raise ValueError("payload too large")
+        payload = json.loads(data.decode("utf-8"))
+        items = payload["cacheInfo"]
+        if items == []:
+            return {}
+        if len(items) != 1 or not isinstance(items[0], dict):
+            raise ValueError("ambiguous cacheInfo")
+        return items[0]
+    except Exception:
+        raise AccessError(
+            "client_unavailable",
+            "无法取得指定测试目录的客户端元数据。请确认客户端已登录运行。",
+        ) from None
+
+
+def probe_client_endpoint(*, timeout: float = 2.0) -> bool:
+    """Perform a minimal non-mutating TCP/HTTP reachability probe on 127.0.0.1:10081."""
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", 10081), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 class DriveAccess:
@@ -192,14 +307,20 @@ class DriveAccess:
         self.max_read_bytes = config.get("max_read_bytes", 131072)
         self.max_entries = config.get("max_entries", 1000)
         self.max_depth = config.get("max_depth", 6)
-        if (not _integer(self.max_read_bytes, 1, 1048576)
-                or not _integer(self.max_entries, 1, 10000)
-                or not _integer(self.max_depth, 0, 32)):
+        if (
+            not _integer(self.max_read_bytes, 1, 1048576)
+            or not _integer(self.max_entries, 1, 10000)
+            or not _integer(self.max_depth, 0, 32)
+        ):
             _fail("invalid_config", "读取、遍历及深度上限无效。")
+        self.allowed_extensions = _normalize_extensions(config.get("allowed_extensions"))
         self._roots: dict[str, _Root] = {}
         for alias, item in roots.items():
-            if (not isinstance(alias, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", alias)
-                    or not isinstance(item, dict)):
+            if (
+                not isinstance(alias, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", alias)
+                or not isinstance(item, dict)
+            ):
                 _fail("invalid_config", "目录别名或目录配置无效。")
             local = _configured_root(item.get("local_root"), allowed_bases=self._allowed_bases)
             cache = _configured_root(item.get("cache_root"), allowed_bases=self._allowed_bases)
@@ -213,8 +334,15 @@ class DriveAccess:
             writable = item.get("writable", False)
             if not isinstance(writable, bool):
                 _fail("invalid_config", "目录写入授权必须是明确的布尔值。")
-            self._roots[alias] = _Root(local, cache, "\\".join(cache_parts), docid.rstrip("/"),
-                                      _identity(local.lstat()), _identity(cache.lstat()), writable)
+            self._roots[alias] = _Root(
+                local,
+                cache,
+                "\\".join(cache_parts),
+                docid.rstrip("/"),
+                _identity(local.lstat()),
+                _identity(cache.lstat()),
+                writable,
+            )
         self._staging: Path | None = None
         self._staging_identity: tuple[int, int] | None = None
         if config.get("staging_root") is not None:
@@ -225,7 +353,12 @@ class DriveAccess:
                         _fail("invalid_config", "内部暂存目录必须与同步和缓存访问根分离。")
             self._staging = staging
             self._staging_identity = _identity(staging.lstat())
-        self._opener = build_opener(ProxyHandler({}), _NoRedirect())
+        self._opener = make_loopback_opener()
+
+    def _check_extension(self, filename: str, *, verb: str) -> None:
+        if Path(filename).suffix.casefold() not in self.allowed_extensions:
+            exts = "、".join(self.allowed_extensions)
+            _fail("extension_denied", f"当前配置只允许{verb}以下扩展名的文本文件：{exts}。")
 
     def _root(self, alias: str) -> _Root:
         if not isinstance(alias, str) or alias not in self._roots:
@@ -241,8 +374,45 @@ class DriveAccess:
                 _fail("boundary_changed", "授权目录已变化，需要重新核验映射。")
         return root
 
-    def _path(self, root: _Root, parts: tuple[str, ...], *, cache: bool = False,
-              allow_missing: bool = False) -> Path:
+    def list_roots(self, *, check_client: bool = False) -> dict[str, Any]:
+        """Return safe metadata about configured root aliases without exposing host paths."""
+        if not isinstance(check_client, bool):
+            _fail("invalid_argument", "客户端检查标志必须是布尔值。")
+        entries: list[dict[str, Any]] = []
+        for alias, root in self._roots.items():
+            try:
+                self._root(alias)
+                available = True
+            except AccessError:
+                available = False
+            entries.append({
+                "alias": alias,
+                "writable": root.writable,
+                "available": available,
+            })
+        return {
+            "ok": True,
+            "roots": entries,
+            "limits": {
+                "max_read_bytes": self.max_read_bytes,
+                "max_entries": self.max_entries,
+                "max_depth": self.max_depth,
+                "allowed_extensions": list(self.allowed_extensions),
+                "overwrite_supported": self._staging is not None and os.name == "nt",
+            },
+            "client_reachable": probe_client_endpoint(timeout=2.0) if check_client else None,
+            "cloud_version_verified": False,
+            "note": "仅列出已配置目录别名、读写策略与体积上限；不返回本机绝对路径，未独立核验云端登录状态。",
+        }
+
+    def _path(
+        self,
+        root: _Root,
+        parts: tuple[str, ...],
+        *,
+        cache: bool = False,
+        allow_missing: bool = False,
+    ) -> Path:
         base = root.cache if cache else root.local
         path = base.joinpath(*parts)
         _inspect_ancestors(path, allow_missing=allow_missing)
@@ -280,9 +450,12 @@ class DriveAccess:
                     if not stat.S_ISREG(info.st_mode) and not stat.S_ISDIR(info.st_mode):
                         skipped += 1
                         continue
-                    items.append({"name": name, "path": "/".join((*parts, name)),
-                                  "type": "directory" if stat.S_ISDIR(info.st_mode) else "file",
-                                  "size": info.st_size if stat.S_ISREG(info.st_mode) else None})
+                    items.append({
+                        "name": name,
+                        "path": "/".join((*parts, name)),
+                        "type": "directory" if stat.S_ISDIR(info.st_mode) else "file",
+                        "size": info.st_size if stat.S_ISREG(info.st_mode) else None,
+                    })
                 except AccessError as exc:
                     if exc.code in {"reparse_denied", "not_found", "local_unavailable"}:
                         skipped += 1
@@ -304,16 +477,28 @@ class DriveAccess:
         count = min(limit, self.max_entries)
         page = items[offset:offset + count]
         next_cursor = offset + len(page) if offset + len(page) < len(items) else None
-        return {"root": root, "path": "/".join(parts) or ".", "items": page,
-                "next_cursor": next_cursor, "truncated": exceeded or next_cursor is not None,
-                "scan_truncated": exceeded, "skipped_entries": skipped,
-                "note": "分页基于当前目录快照；目录变化后应从头查询。"}
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts) or ".",
+            "items": page,
+            "next_cursor": next_cursor,
+            "truncated": exceeded or next_cursor is not None,
+            "scan_truncated": exceeded,
+            "skipped_entries": skipped,
+            "note": "分页基于当前目录快照；目录变化后应从头查询。",
+        }
 
     def search_files(self, root: str, query: str, path: str = ".", limit: int = 50) -> dict[str, Any]:
         binding = self._root(root)
         parts = _relative_parts(path)
-        if (not isinstance(query, str) or not query.strip() or len(query) > 256
-                or any(ord(c) < 32 for c in query) or not _integer(limit, 1, 10000)):
+        if (
+            not isinstance(query, str)
+            or not query.strip()
+            or len(query) > 256
+            or any(ord(c) < 32 for c in query)
+            or not _integer(limit, 1, 10000)
+        ):
             _fail("invalid_argument", "文件名查询及结果上限无效。")
         pending = deque([(parts, 0)])
         results: list[dict[str, Any]] = []
@@ -340,9 +525,17 @@ class DriveAccess:
                         truncated = True
         truncated |= bool(pending)
         results.sort(key=lambda item: (item["path"].casefold(), item["path"]))
-        return {"root": root, "path": "/".join(parts) or ".", "query": query,
-                "items": results, "truncated": truncated, "skipped_entries": skipped,
-                "search_kind": "filename", "scanned_entries": self.max_entries - budget}
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts) or ".",
+            "query": query,
+            "items": results,
+            "truncated": truncated,
+            "skipped_entries": skipped,
+            "search_kind": "filename",
+            "scanned_entries": self.max_entries - budget,
+        }
 
     def _native(self, method: str, relpath: str, *, timeout: float = 3.0) -> Any:
         if method == "GetInfoByPath":
@@ -351,8 +544,12 @@ class DriveAccess:
             route, payload = "/sync?method=RequestDownloadFile", {"relPath": relpath}
         else:
             _fail("method_denied", "不允许调用其他客户端方法。")
-        request = Request(CLIENT_URL + route, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                          headers={"Content-Type": "application/json"}, method="POST")
+        request = Request(
+            CLIENT_URL + route,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
         try:
             with self._opener.open(request, timeout=timeout) as response:
                 if response.status != 200:
@@ -393,8 +590,14 @@ class DriveAccess:
             _fail("metadata_mismatch", "文件同步标识无效。")
         return docid
 
-    def _metadata(self, root: _Root, parts: tuple[str, ...], local: Path,
-                  *, timeout: float = 3.0) -> dict[str, Any] | None:
+    def _metadata(
+        self,
+        root: _Root,
+        parts: tuple[str, ...],
+        local: Path,
+        *,
+        timeout: float = 3.0,
+    ) -> dict[str, Any] | None:
         relpath = root.cache_rel + "\\" + "\\".join(parts)
         payload = self._native("GetInfoByPath", relpath, timeout=timeout)
         if not isinstance(payload, dict) or not isinstance(payload.get("cacheInfo"), list):
@@ -408,9 +611,13 @@ class DriveAccess:
         docid = meta.get("docid")
         if docid is None or docid == "":
             return None
-        if (not _valid_docid(docid) or not docid.startswith(root.docid + "/")
-                or meta.get("name") != parts[-1] or meta.get("isDir") is not False
-                or not _integer(meta.get("size"), 0, 2 ** 63 - 1)):
+        if (
+            not _valid_docid(docid)
+            or not docid.startswith(root.docid + "/")
+            or meta.get("name") != parts[-1]
+            or meta.get("isDir") is not False
+            or not _integer(meta.get("size"), 0, 2**63 - 1)
+        ):
             _fail("metadata_mismatch", "客户端元数据与授权文件不匹配。")
         ads = self._read_docid(local)
         if ads is not None and ads != docid:
@@ -418,8 +625,15 @@ class DriveAccess:
         self._path(root, parts)
         return meta
 
-    def _read_stable(self, root: _Root, parts: tuple[str, ...], max_bytes: int,
-                     *, cache: bool, expected_size: int | None = None) -> tuple[bytes, int, bool]:
+    def _read_stable(
+        self,
+        root: _Root,
+        parts: tuple[str, ...],
+        max_bytes: int,
+        *,
+        cache: bool,
+        expected_size: int | None = None,
+    ) -> tuple[bytes, int, bool]:
         path = self._path(root, parts, cache=cache)
         try:
             before = path.lstat()
@@ -455,8 +669,7 @@ class DriveAccess:
     def read_text(self, root: str, path: str, max_bytes: int | None = None) -> dict[str, Any]:
         binding = self._root(root)
         parts = _relative_parts(path, allow_root=False)
-        if Path(parts[-1]).suffix.casefold() not in {".md", ".txt"}:
-            _fail("extension_denied", "首版只读取 Markdown 和 TXT 文件。")
+        self._check_extension(parts[-1], verb="读取")
         if max_bytes is not None and not _integer(max_bytes, 1, 1048576):
             _fail("invalid_argument", "读取字节上限无效。")
         cap = min(max_bytes or self.max_read_bytes, self.max_read_bytes)
@@ -511,18 +724,32 @@ class DriveAccess:
                 latest = self._metadata(binding, parts, local)
                 if latest is None or latest.get("docid") != meta["docid"] or latest.get("size") != expected_size:
                     _fail("metadata_changed", "同步元数据在读取前发生变化，请重试。")
-        data, size, truncated = self._read_stable(binding, parts, cap, cache=cached,
-                                                expected_size=expected_size)
+        data, size, truncated = self._read_stable(binding, parts, cap, cache=cached, expected_size=expected_size)
         text, encoding = self._decode_text(data, truncated)
-        return {"root": root, "path": "/".join(parts), "status": status,
-                "source": source, "text": text, "encoding": encoding,
-                "size": size, "bytes_read": len(data), "truncated": truncated,
-                "sha256": None if truncated else hashlib.sha256(data).hexdigest(),
-                "cloud_version_verified": False,
-                "note": "读取的是已校验的本机实体；未独立核验最新云端版本或同步任务完成状态。"}
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts),
+            "status": status,
+            "source": source,
+            "text": text,
+            "encoding": encoding,
+            "size": size,
+            "bytes_read": len(data),
+            "truncated": truncated,
+            "sha256": None if truncated else hashlib.sha256(data).hexdigest(),
+            "cloud_version_verified": False,
+            "note": "读取的是已校验的本机实体；未独立核验最新云端版本或同步任务完成状态。",
+        }
 
-    def _file_status(self, root: _Root, parts: tuple[str, ...], *, cache: bool = False,
-                     hash_content: bool = True) -> dict[str, Any]:
+    def _file_status(
+        self,
+        root: _Root,
+        parts: tuple[str, ...],
+        *,
+        cache: bool = False,
+        hash_content: bool = True,
+    ) -> dict[str, Any]:
         path = self._path(root, parts, cache=cache, allow_missing=cache)
         try:
             info = path.lstat()
@@ -559,24 +786,32 @@ class DriveAccess:
             state = None
         match = None
         if meta is not None and local["sha256"] is not None and cache["sha256"] is not None:
-            match = (local["size"] == cache["size"] and local["sha256"] == cache["sha256"])
-        return {"root": root, "path": "/".join(parts),
-                "status": "client_observed" if meta is not None else "metadata_pending",
-                "local_size": local["size"], "local_sha256": local["sha256"],
-                "metadata_available": meta is not None, "docid_validated": meta is not None,
-                "remote_size": meta["size"] if meta is not None else None,
-                "client_state": state, "client_state_name": _CLIENT_STATES.get(state),
-                "cache_exists": cache["exists"], "cache_size": cache["size"],
-                "cache_sha256": cache["sha256"] if meta is not None else None,
-                "cache_content_matches_local": match, "cloud_version_verified": False,
-                "note": "状态和远端大小来自本机客户端缓存；摘要只验证本机实体，未独立核验云端版本。"}
+            match = local["size"] == cache["size"] and local["sha256"] == cache["sha256"]
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts),
+            "status": "client_observed" if meta is not None else "metadata_pending",
+            "local_size": local["size"],
+            "local_sha256": local["sha256"],
+            "metadata_available": meta is not None,
+            "docid_validated": meta is not None,
+            "remote_size": meta["size"] if meta is not None else None,
+            "client_state": state,
+            "client_state_name": _CLIENT_STATES.get(state),
+            "cache_exists": cache["exists"],
+            "cache_size": cache["size"],
+            "cache_sha256": cache["sha256"] if meta is not None else None,
+            "cache_content_matches_local": match,
+            "cloud_version_verified": False,
+            "note": "状态和远端大小来自本机客户端缓存；摘要只验证本机实体，未独立核验云端版本。",
+        }
 
     def refresh_file(self, root: str, path: str) -> dict[str, Any]:
         """Ask the desktop client to download exactly one permitted small file."""
         binding = self._root(root)
         parts = _relative_parts(path, allow_root=False)
-        if Path(parts[-1]).suffix.casefold() not in {".md", ".txt"}:
-            _fail("extension_denied", "首版只刷新 Markdown 和 TXT 文件。")
+        self._check_extension(parts[-1], verb="刷新")
         local_path = self._path(binding, parts)
         local_status = self._file_status(binding, parts)
         meta = self._metadata(binding, parts, local_path)
@@ -587,19 +822,32 @@ class DriveAccess:
         cache_status = self._file_status(binding, parts, cache=True)
         state = meta.get("state")
         if local_status["size"] != 0:
-            if (state == 4 or meta["size"] != local_status["size"]
-                    or (cache_status["size"] not in {None, 0}
-                        and (cache_status["size"] != local_status["size"]
-                             or cache_status["sha256"] != local_status["sha256"]))):
+            if (
+                state == 4
+                or meta["size"] != local_status["size"]
+                or (
+                    cache_status["size"] not in {None, 0}
+                    and (
+                        cache_status["size"] != local_status["size"]
+                        or cache_status["sha256"] != local_status["sha256"]
+                    )
+                )
+            ):
                 _fail("sync_conflict", "本地实体与客户端或缓存版本存在差异，未请求下载以保全本地修改。")
             if not _integer(state, 1, 3):
                 _fail("sync_conflict", "本地实体的同步状态尚不明确，未请求下载。")
-            if (state == 3 and local_status["sha256"] is not None
-                    and cache_status["sha256"] == local_status["sha256"]):
+            if (
+                state == 3
+                and local_status["sha256"] is not None
+                and cache_status["sha256"] == local_status["sha256"]
+            ):
                 result = self.sync_status(root, path)
                 if result["client_state"] == 3 and result["cache_content_matches_local"] is True:
-                    result.update({"status": "already_current", "request_accepted": False,
-                                   "note": "客户端 Latest 状态及本地与缓存一致已核验，无需下载；未独立核验云端版本。"})
+                    result.update({
+                        "status": "already_current",
+                        "request_accepted": False,
+                        "note": "客户端 Latest 状态及本地与缓存一致已核验，无需下载；未独立核验云端版本。",
+                    })
                     return result
         expected_id = meta["docid"]
         relpath = binding.cache_rel + "\\" + "\\".join(parts)
@@ -617,14 +865,24 @@ class DriveAccess:
                 if current_meta["size"] > self.max_read_bytes:
                     _fail("hydration_limit", "文件的新版本超过定向刷新上限。")
                 cache = self._file_status(binding, parts, cache=True)
-                if (current_meta.get("state") == 3 and cache["exists"]
-                        and cache["size"] == current_meta["size"] and cache["sha256"] is not None):
+                if (
+                    current_meta.get("state") == 3
+                    and cache["exists"]
+                    and cache["size"] == current_meta["size"]
+                    and cache["sha256"] is not None
+                ):
                     result = self.sync_status(root, path)
-                    if (result["metadata_available"] and result["client_state"] == 3
-                            and result["remote_size"] == result["cache_size"]
-                            and result["cache_sha256"] is not None):
-                        result.update({"status": "cache_refreshed", "request_accepted": True,
-                                       "note": "指定缓存实体和客户端 Latest 状态已核验；本地与缓存是否一致单独报告，未独立核验云端版本。"})
+                    if (
+                        result["metadata_available"]
+                        and result["client_state"] == 3
+                        and result["remote_size"] == result["cache_size"]
+                        and result["cache_sha256"] is not None
+                    ):
+                        result.update({
+                            "status": "cache_refreshed",
+                            "request_accepted": True,
+                            "note": "指定缓存实体和客户端 Latest 状态已核验；本地与缓存是否一致单独报告，未独立核验云端版本。",
+                        })
                         return result
             time.sleep(min(POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic())))
 
@@ -643,8 +901,13 @@ class DriveAccess:
         target = self._path(root, parts, allow_missing=True)
         return root, parts, target, _identity(info)
 
-    def _check_write_parent(self, alias: str, root: _Root, parts: tuple[str, ...],
-                            parent_identity: tuple[int, int]) -> None:
+    def _check_write_parent(
+        self,
+        alias: str,
+        root: _Root,
+        parts: tuple[str, ...],
+        parent_identity: tuple[int, int],
+    ) -> None:
         self._root(alias)
         parent = self._path(root, parts[:-1])
         try:
@@ -668,9 +931,15 @@ class DriveAccess:
         created = self._path(binding, parts).lstat()
         if not stat.S_ISDIR(created.st_mode):
             _fail("write_unverified", "新建目录发生变化，结果需要复核。")
-        return {"root": root, "path": "/".join(parts), "status": "created",
-                "local_verified": True, "cloud_version_verified": False,
-                "note": "已核验本地目录；云端同步结果尚未独立核验。"}
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts),
+            "status": "created",
+            "local_verified": True,
+            "cloud_version_verified": False,
+            "note": "已核验本地目录；云端同步结果尚未独立核验。",
+        }
 
     def _staging_directory(self) -> Path:
         if self._staging is None or self._staging_identity is None:
@@ -684,8 +953,12 @@ class DriveAccess:
             _fail("boundary_changed", "内部暂存目录已变化，需要重新核验。")
         return self._staging
 
-    def _replacement_precondition(self, root: _Root, parts: tuple[str, ...],
-                                  expected_sha256: str) -> tuple[int, int, int, int]:
+    def _replacement_precondition(
+        self,
+        root: _Root,
+        parts: tuple[str, ...],
+        expected_sha256: str,
+    ) -> tuple[int, int, int, int]:
         target = self._path(root, parts)
         try:
             before = target.lstat()
@@ -721,18 +994,29 @@ class DriveAccess:
         # ordinary os.replace would discard the desktop client's ADS identity.
         import ctypes
         from ctypes import wintypes
+
         replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
-        replace.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR,
-                            wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
+        replace.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.LPVOID,
+        ]
         replace.restype = wintypes.BOOL
         if not replace(str(target), str(staged), str(backup), 0, None, None):
             _fail("replace_failed", "原子替换未确认成功，需复核本地原文件；未降级直接覆盖。")
 
-    def write_text(self, root: str, path: str, text: str,
-                   expected_sha256: str | None = None) -> dict[str, Any]:
+    def write_text(
+        self,
+        root: str,
+        path: str,
+        text: str,
+        expected_sha256: str | None = None,
+    ) -> dict[str, Any]:
         binding, parts, target, parent_identity = self._write_target(root, path)
-        if Path(parts[-1]).suffix.casefold() not in {".md", ".txt"}:
-            _fail("extension_denied", "只允许写入 Markdown 和 TXT 文件。")
+        self._check_extension(parts[-1], verb="写入")
         if not isinstance(text, str) or any(ord(char) < 32 and char not in "\t\r\n" for char in text):
             _fail("invalid_text", "需要有效的文本内容，不能包含二进制控制字符。")
         try:
@@ -741,8 +1025,10 @@ class DriveAccess:
             _fail("invalid_text", "文本不能编码为 UTF-8。")
         if len(data) > self.max_read_bytes:
             _fail("write_limit", "文本超过允许写入大小。")
-        if expected_sha256 is not None and (not isinstance(expected_sha256, str)
-                or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256)):
+        if expected_sha256 is not None and (
+            not isinstance(expected_sha256, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha256)
+        ):
             _fail("invalid_argument", "预期 SHA-256 必须是完整的十六进制摘要。")
         digest = hashlib.sha256(data).hexdigest()
         backup_id: str | None = None
@@ -775,8 +1061,13 @@ class DriveAccess:
             staged_identity: tuple[int, int] | None = None
             backup = staging / ("previous-" + uuid.uuid4().hex + ".backup")
             try:
-                with tempfile.NamedTemporaryFile(mode="wb", prefix="write-", suffix=".pending",
-                                                 dir=staging, delete=False) as stream:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    prefix="write-",
+                    suffix=".pending",
+                    dir=staging,
+                    delete=False,
+                ) as stream:
                     staged = Path(stream.name)
                     staged_identity = _identity(os.fstat(stream.fileno()))
                     written = stream.write(data)
@@ -806,9 +1097,13 @@ class DriveAccess:
                     old_data = stream.read(self.max_read_bytes + 1)
                     after = os.fstat(stream.fileno())
                 _inspect_ancestors(backup)
-                if (not stat.S_ISREG(prior.st_mode) or _snapshot(prior) != _snapshot(after)
-                        or _snapshot(after) != _snapshot(backup.lstat())
-                        or len(old_data) != before[2] or hashlib.sha256(old_data).hexdigest() != expected_sha256):
+                if (
+                    not stat.S_ISREG(prior.st_mode)
+                    or _snapshot(prior) != _snapshot(after)
+                    or _snapshot(after) != _snapshot(backup.lstat())
+                    or len(old_data) != before[2]
+                    or hashlib.sha256(old_data).hexdigest() != expected_sha256
+                ):
                     _fail("backup_unverified", "旧版本备份未通过核验，需保留并复核本地文件和备份。")
                 backup_id = backup.name
                 if ads is not None and self._read_docid(target) != ads:
@@ -829,9 +1124,18 @@ class DriveAccess:
         current, size, truncated = self._read_stable(binding, parts, self.max_read_bytes, cache=False)
         if truncated or size != len(data) or hashlib.sha256(current).hexdigest() != digest:
             _fail("write_unverified", "写入后内容未通过核验，需要复核本地文件。")
-        return {"root": root, "path": "/".join(parts), "status": status, "size": len(data),
-                "sha256": digest, "backup_id": backup_id, "local_verified": True, "cloud_version_verified": False,
-                "note": "已核验本地文本；官方客户端是否已同步至云端尚未独立核验。"}
+        return {
+            "ok": True,
+            "root": root,
+            "path": "/".join(parts),
+            "status": status,
+            "size": len(data),
+            "sha256": digest,
+            "backup_id": backup_id,
+            "local_verified": True,
+            "cloud_version_verified": False,
+            "note": "已核验本地文本；官方客户端是否已同步至云端尚未独立核验。",
+        }
 
 
 def load_config(path: str | Path) -> dict[str, Any]:

@@ -706,3 +706,36 @@ def test_non_windows_overwrite_reports_capability_and_preserves_file(writable):
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     expect("atomic_replace_unavailable", lambda: access.write_text("test", "allow.md", "replacement", digest))
     assert target.read_bytes() == b"fiction original" and list(staging.iterdir()) == []
+
+
+def test_list_roots_exposes_safe_metadata_without_host_paths(writable):
+    access, local, cache, staging, _ = writable
+    info = access.list_roots(check_client=False)
+    assert info["ok"] is True
+    assert info["roots"] == [{"alias": "test", "writable": True, "available": True}]
+    assert info["limits"]["allowed_extensions"] == [".md", ".txt"]
+    assert info["limits"]["overwrite_supported"] is (os.name == "nt")
+    assert info["client_reachable"] is None
+    serialized = json.dumps(info, ensure_ascii=False)
+    assert str(local) not in serialized
+    assert str(cache) not in serialized
+    assert str(staging) not in serialized
+    assert "gns://" not in serialized
+
+
+def test_configurable_allowed_extensions_enforces_curated_allowlist(setup):
+    _, local, _, config = setup
+    (local / "meta.json").write_bytes(b'{"synthetic": true}\n')
+    access_default = DriveAccess(config)
+    expect("extension_denied", lambda: access_default.read_text("test", "meta.json"))
+
+    config["allowed_extensions"] = [".md", ".txt", ".JSON", ".yaml"]
+    access_custom = DriveAccess(config)
+    got = access_custom.read_text("test", "meta.json")
+    assert got["ok"] is True and got["text"] == '{"synthetic": true}\n'
+
+    config["allowed_extensions"] = [".md", ".exe"]
+    expect("invalid_config", lambda: DriveAccess(config))
+    config["allowed_extensions"] = []
+    expect("invalid_config", lambda: DriveAccess(config))
+
