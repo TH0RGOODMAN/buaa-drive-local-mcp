@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.0a2] — 2026-11-28
+
+### Fixed & Improved
+
+- **Seamless Cross-Cache Discovery & Reading for Unmirrored `ShareCache` Entries (`synced` Roots)**:
+  - In AnyShare 7.0 desktop setups where `autosyncpaths` (`autotype=1`) hydrates files into `ShareCache` before `localsyncpaths` (`autotype=8`) creates local `0`-byte `:isDelay` stubs, `list_directory`, `directory_tree`, `search_files`, `read_text`, `read_multiple_files`, `get_file_info`, `sync_status`, and `export_file` now transparently surface and verify non-excluded `ShareCache` entries (`exists_locally: false` in detailed listings/info) without copying files into the local root.
+  - `search_files(..., content_query=...)` now searches hydrated `ShareCache` bodies when a `synced` file is either a `0`-byte local placeholder or an unmirrored cache entry.
+  - `get_file_info` computes `sha256` from the verified `ShareCache` copy (`cache_size == remote_size`) when the local twin is a `0`-byte placeholder or not yet mirrored.
+- **Unmirrored Cloud Collision Guard (`cache_exists_unmirrored`)**:
+  - `write_text(..., expected_sha256=None)` and `stage_in_file(..., expected_sha256=None)` on `synced` roots refuse to create a new local file if a same-named file already exists in `ShareCache`, preventing AnyShare `*_YYYY_MM_DD` duplicate conflict copies.
+- **Non-ASCII Windows `.cmd` Launcher Compatibility**:
+  - `buaa-drive-setup` writes `.cmd` launchers with `chcp 65001 >nul` and exact CRLF (`newline=""`), fixing `cmd.exe` path/offset parsing when `--storage-root` or Python paths contain Chinese/Unicode characters.
+
 ## [0.3.0a1] — 2026-11-27
 
 ### Added

@@ -52,6 +52,7 @@ _ERROR_HINTS: dict[str, str] = {
     "already_exists": "若需更新已有文件，请先获取当前 sha256 并传入 expected_sha256（或优先使用 edit_text）。",
     "extension_denied": "若是二进制压缩包或 Office/PDF 文档，请使用 get_file_info、stage_in_file 或 export_file，并确认目标根已开启 allow_binary。",
     "sync_filter_excluded": "该目录被桌面端同步后缀黑名单过滤；请调用 list_roots 选择开启 allow_binary 且未过滤该后缀的云缓存目录。",
+    "cache_exists_unmirrored": "客户端缓存中已存在同名云端文件，仅本地同步目录尚未生成占位；请先用 read_text / get_file_info 读取，避免按新文件创建产生冲突副本。",
     "client_unavailable": "请确认官方北航云盘 Windows 客户端已登录并保持运行（127.0.0.1:10081）；已落地本地文件仍可直接读取。",
 }
 

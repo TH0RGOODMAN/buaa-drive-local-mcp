@@ -425,3 +425,91 @@ def test_setup_generates_both_cmd_and_ps1_launchers(tmp_path, monkeypatch, capsy
     assert "--state-dir" in receipt["recommended_mcp"]["args"]
     for launcher in ("Start-CLI.cmd", "Start-MCP.cmd", "Run-Acceptance.cmd", "Start-MCP.ps1"):
         assert (state / launcher).is_file()
+
+
+def test_synced_root_unmirrored_cache_discovery_read_search_and_collision_guard(rich_env, monkeypatch):
+    access, paths = rich_env
+    local_root = paths["sync_local"]
+    cache_root = paths["sync_cache"]
+
+    # Subdir exists locally as empty dir, while ShareCache has hydrated .md + excluded .docx
+    (local_root / "unmirrored_proj").mkdir()
+    (cache_root / "unmirrored_proj").mkdir()
+    unmirrored_md = cache_root / "unmirrored_proj" / "handoff.md"
+    body = "Unmirrored cache body with keyword ALPHA_SYNC_OK\n".encode("utf-8")
+    unmirrored_md.write_bytes(body)
+    (cache_root / "unmirrored_proj" / "ignored.docx").write_bytes(b"PK\x03\x04excluded")
+
+    # Also create a 0-byte local placeholder whose hydrated body is in ShareCache
+    (local_root / "placeholder_doc.md").write_bytes(b"")
+    ph_body = "Hydrated placeholder body with keyword ALPHA_SYNC_OK\n".encode("utf-8")
+    (cache_root / "placeholder_doc.md").write_bytes(ph_body)
+
+    def fake_native(method, relpath, **kwargs):
+        assert method == "GetInfoByPath"
+        if relpath.endswith("unmirrored_proj\\handoff.md"):
+            return {
+                "cacheInfo": [{
+                    "name": "handoff.md",
+                    "size": len(body),
+                    "docid": "gns://FICTIONAL/MDSYNC/unmirrored_proj/handoff",
+                    "isDir": False,
+                    "state": 3,
+                    "type": "1",
+                }]
+            }
+        if relpath.endswith("placeholder_doc.md"):
+            return {
+                "cacheInfo": [{
+                    "name": "placeholder_doc.md",
+                    "size": len(ph_body),
+                    "docid": "gns://FICTIONAL/MDSYNC/placeholder_doc",
+                    "isDir": False,
+                    "state": 3,
+                    "type": "1",
+                }]
+            }
+        return {"cacheInfo": []}
+
+    monkeypatch.setattr(access, "_native", fake_native)
+    monkeypatch.setattr(access, "_read_docid", lambda p: None)
+
+    # 1. list_directory surfaces handoff.md (exists_locally=False) and skips sync_excluded .docx
+    listed = access.list_directory("markdown_sync", "unmirrored_proj", include_details=True)
+    assert [it["name"] for it in listed["items"]] == ["handoff.md"]
+    assert listed["items"][0]["exists_locally"] is False
+
+    # 2. directory_tree includes handoff.md under unmirrored_proj
+    tree = access.directory_tree("markdown_sync", depth=3)
+    proj_node = next(n for n in tree["tree"] if n["name"] == "unmirrored_proj")
+    assert [c["name"] for c in proj_node["children"]] == ["handoff.md"]
+
+    # 3. search_files with content_query matches BOTH 0-byte placeholder AND unmirrored cache file
+    found = access.search_files("markdown_sync", "*.md", content_query="alpha_sync_ok")
+    assert [it["path"] for it in found["items"]] == ["placeholder_doc.md", "unmirrored_proj/handoff.md"]
+
+    # 4. read_text, get_file_info, sync_status, and export_file work on unmirrored cache file
+    read_res = access.read_text("markdown_sync", "unmirrored_proj/handoff.md")
+    assert read_res["source"] == "cache"
+    assert read_res["sha256"] == hashlib.sha256(body).hexdigest()
+
+    info_res = access.get_file_info("markdown_sync", "unmirrored_proj/handoff.md")
+    assert info_res["exists_locally"] is False
+    assert info_res["sha256"] == hashlib.sha256(body).hexdigest()
+
+    ph_info = access.get_file_info("markdown_sync", "placeholder_doc.md")
+    assert ph_info["is_placeholder"] is True
+    assert ph_info["sha256"] == hashlib.sha256(ph_body).hexdigest()
+
+    st_res = access.sync_status("markdown_sync", "unmirrored_proj/handoff.md")
+    assert st_res["cache_exists"] is True and st_res["client_state_name"] == "Latest"
+
+    exp_res = access.export_file("markdown_sync", "unmirrored_proj/handoff.md", "outbox", "exported_handoff.md")
+    assert exp_res["sha256"] == hashlib.sha256(body).hexdigest()
+    assert not (local_root / "unmirrored_proj" / "handoff.md").exists()
+
+    # 5. write_text(expected_sha256=None) blocks blind creation when cache already has handoff.md
+    with pytest.raises(AccessError) as exc_info:
+        access.write_text("markdown_sync", "unmirrored_proj/handoff.md", "collision attempt\n")
+    assert exc_info.value.code == "cache_exists_unmirrored"
+

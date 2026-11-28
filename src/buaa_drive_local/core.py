@@ -820,52 +820,147 @@ class DriveAccess:
         *,
         include_details: bool = False,
     ) -> tuple[list[dict[str, Any]], bool, int]:
-        path = self._path(root, parts)
+        if root.local is None:
+            path = self._path(root, parts)
+            try:
+                if not path.is_dir():
+                    _fail("not_directory", "指定路径不是目录。")
+                before = _snapshot(path.lstat())
+                names: list[str] = []
+                exceeded = False
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        if len(names) >= budget:
+                            exceeded = True
+                            break
+                        names.append(entry.name)
+                items: list[dict[str, Any]] = []
+                skipped = 0
+                for name in sorted(names, key=lambda value: (value.casefold(), value)):
+                    if not _valid_component(name):
+                        skipped += 1
+                        continue
+                    try:
+                        child = self._path(root, (*parts, name))
+                        info = child.lstat()
+                        if not stat.S_ISREG(info.st_mode) and not stat.S_ISDIR(info.st_mode):
+                            skipped += 1
+                            continue
+                        is_dir = stat.S_ISDIR(info.st_mode)
+                        entry_dict: dict[str, Any] = {
+                            "name": name,
+                            "path": "/".join((*parts, name)),
+                            "type": "directory" if is_dir else "file",
+                            "size": None if is_dir else info.st_size,
+                        }
+                        if include_details:
+                            entry_dict["mtime_iso"] = _mtime_iso(info.st_mtime_ns)
+                            entry_dict["_mtime_ns"] = info.st_mtime_ns
+                            entry_dict["extension"] = None if is_dir else _effective_extension(name)
+                            entry_dict["possibly_placeholder"] = (not is_dir and info.st_size == 0)
+                            entry_dict["exists_locally"] = True
+                        items.append(entry_dict)
+                    except AccessError as exc:
+                        if exc.code in {"reparse_denied", "not_found", "local_unavailable"}:
+                            skipped += 1
+                        else:
+                            raise
+                current = self._path(root, parts)
+                if _snapshot(current.lstat()) != before:
+                    _fail("file_changed", "目录在读取期间发生变化，请重新查询。")
+                return items, exceeded, skipped
+            except OSError:
+                _fail("local_unavailable", "无法读取指定的授权目录。")
+
+        local_dir = self._path(root, parts, allow_missing=True)
+        cache_dir = self._path(root, parts, cache=True, allow_missing=True)
         try:
-            if not path.is_dir():
-                _fail("not_directory", "指定路径不是目录。")
-            before = _snapshot(path.lstat())
-            names: list[str] = []
+            local_exists = local_dir.exists()
+            cache_exists = cache_dir.exists()
+            if not local_exists and not cache_exists:
+                _fail("not_found", "指定的本地目录暂不存在。")
+            local_before: tuple[int, int, int, int] | None = None
+            cache_before: tuple[int, int, int, int] | None = None
+            if local_exists:
+                l_stat = local_dir.lstat()
+                if not stat.S_ISDIR(l_stat.st_mode):
+                    _fail("not_directory", "指定路径不是目录。")
+                local_before = _snapshot(l_stat)
+            if cache_exists:
+                c_stat = cache_dir.lstat()
+                if not local_exists and not stat.S_ISDIR(c_stat.st_mode):
+                    _fail("not_directory", "指定路径不是目录。")
+                if stat.S_ISDIR(c_stat.st_mode):
+                    cache_before = _snapshot(c_stat)
+                else:
+                    cache_exists = False
+
+            name_sources: dict[str, bool] = {}  # name -> from_cache_only
             exceeded = False
-            with os.scandir(path) as entries:
-                for entry in entries:
-                    if len(names) >= budget:
-                        exceeded = True
-                        break
-                    names.append(entry.name)
-            items: list[dict[str, Any]] = []
+            if local_exists:
+                with os.scandir(local_dir) as entries:
+                    for entry in entries:
+                        if len(name_sources) >= budget:
+                            exceeded = True
+                            break
+                        name_sources[entry.name] = False
+            if cache_exists and not exceeded:
+                with os.scandir(cache_dir) as c_entries:
+                    for c_entry in c_entries:
+                        if c_entry.name in name_sources:
+                            continue
+                        try:
+                            c_is_dir = c_entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            c_is_dir = False
+                        if not c_is_dir and _effective_extension(c_entry.name) in root.sync_excluded_extensions:
+                            continue
+                        if len(name_sources) >= budget:
+                            exceeded = True
+                            break
+                        name_sources[c_entry.name] = True
+
+            items = []
             skipped = 0
-            for name in sorted(names, key=lambda value: (value.casefold(), value)):
+            for name in sorted(name_sources, key=lambda value: (value.casefold(), value)):
                 if not _valid_component(name):
                     skipped += 1
                     continue
+                from_cache = name_sources[name]
                 try:
-                    child = self._path(root, (*parts, name))
+                    child = self._path(root, (*parts, name), cache=from_cache)
                     info = child.lstat()
                     if not stat.S_ISREG(info.st_mode) and not stat.S_ISDIR(info.st_mode):
                         skipped += 1
                         continue
                     is_dir = stat.S_ISDIR(info.st_mode)
-                    entry_dict: dict[str, Any] = {
+                    entry_dict = {
                         "name": name,
                         "path": "/".join((*parts, name)),
                         "type": "directory" if is_dir else "file",
                         "size": None if is_dir else info.st_size,
+                        "_from_cache": from_cache,
                     }
                     if include_details:
                         entry_dict["mtime_iso"] = _mtime_iso(info.st_mtime_ns)
                         entry_dict["_mtime_ns"] = info.st_mtime_ns
                         entry_dict["extension"] = None if is_dir else _effective_extension(name)
                         entry_dict["possibly_placeholder"] = (not is_dir and info.st_size == 0)
+                        entry_dict["exists_locally"] = not from_cache
                     items.append(entry_dict)
                 except AccessError as exc:
                     if exc.code in {"reparse_denied", "not_found", "local_unavailable"}:
                         skipped += 1
                     else:
                         raise
-            current = self._path(root, parts)
-            if _snapshot(current.lstat()) != before:
-                _fail("file_changed", "目录在读取期间发生变化，请重新查询。")
+            if local_before is not None:
+                cur_local = self._path(root, parts)
+                if _snapshot(cur_local.lstat()) != local_before:
+                    _fail("file_changed", "目录在读取期间发生变化，请重新查询。")
+            if cache_before is not None:
+                cur_cache = self._path(root, parts, cache=True)
+                if _snapshot(cur_cache.lstat()) != cache_before:
+                    _fail("file_changed", "目录在读取期间发生变化，请重新查询。")
             return items, exceeded, skipped
         except OSError:
             _fail("local_unavailable", "无法读取指定的授权目录。")
@@ -901,8 +996,9 @@ class DriveAccess:
             items.sort(key=lambda x: (-int(x.get("_mtime_ns", 0)), x["name"].casefold(), x["name"]))
         for item in items:
             item.pop("_mtime_ns", None)
+            item.pop("_from_cache", None)
             if not include_details:
-                for extra_key in ("mtime_iso", "extension", "possibly_placeholder"):
+                for extra_key in ("mtime_iso", "extension", "possibly_placeholder", "exists_locally"):
                     item.pop(extra_key, None)
         count = min(limit, self.max_entries)
         page = items[offset:offset + count]
@@ -1068,19 +1164,32 @@ class DriveAccess:
                     continue
 
                 matched_entry = dict(item)
+                from_cache = bool(matched_entry.pop("_from_cache", False))
+                matched_entry.pop("_mtime_ns", None)
                 if content_needle is not None:
                     ext = _effective_extension(item["name"])
                     size = item["size"] or 0
+                    file_parts = tuple(item["path"].split("/"))
+                    read_from_cache = binding.local is None or from_cache
+                    if not read_from_cache and size == 0:
+                        try:
+                            c_cand = self._path(binding, file_parts, cache=True, allow_missing=True)
+                            if c_cand.exists():
+                                c_info = c_cand.lstat()
+                                if stat.S_ISREG(c_info.st_mode) and c_info.st_size > 0:
+                                    size = c_info.st_size
+                                    read_from_cache = True
+                        except (OSError, AccessError):
+                            pass
                     if ext not in binding.text_extensions or size == 0 or size > self.max_read_bytes:
                         content_skipped += 1
                         continue
                     try:
-                        file_parts = tuple(item["path"].split("/"))
                         raw, _, raw_trunc = self._read_stable(
                             binding,
                             file_parts,
                             self.max_read_bytes,
-                            cache=(binding.local is None),
+                            cache=read_from_cache,
                         )
                         text_body, _ = self._decode_text(raw, raw_trunc)
                     except AccessError:
@@ -1216,7 +1325,7 @@ class DriveAccess:
             ads = self._read_docid(anchor)
             if ads is not None and ads != docid:
                 _fail("metadata_mismatch", "本地文件和客户端的同步标识不一致。")
-        self._path(root, parts, allow_missing=(root.local is None))
+        self._path(root, parts, allow_missing=True)
         return meta
 
     def _read_stable(
@@ -1413,8 +1522,9 @@ class DriveAccess:
         self._slice_lines("", start_line=start_line, end_line=end_line, head_lines=head_lines, tail_lines=tail_lines)
         cap = min(max_bytes or self.max_read_bytes, self.max_read_bytes)
 
-        primary = self._path(binding, parts, allow_missing=(binding.local is None))
+        primary = self._path(binding, parts, allow_missing=True)
         local_info: os.stat_result | None = None
+        anchor_for_meta: Path | None = None
         if primary.exists():
             try:
                 local_info = primary.lstat()
@@ -1422,8 +1532,18 @@ class DriveAccess:
                 _fail("local_unavailable", "指定本地文件暂不可访问。")
             if not stat.S_ISREG(local_info.st_mode):
                 _fail("not_file", "指定路径不是普通文件。")
+            anchor_for_meta = primary
         elif binding.local is not None:
-            _fail("not_found", "指定的本地文件或目录暂不存在。")
+            cache_cand = self._path(binding, parts, cache=True, allow_missing=True)
+            if not cache_cand.exists():
+                _fail("not_found", "指定的本地文件或目录暂不存在。")
+            try:
+                c_stat = cache_cand.lstat()
+            except OSError:
+                _fail("local_unavailable", "指定缓存文件暂不可访问。")
+            if not stat.S_ISREG(c_stat.st_mode):
+                _fail("not_file", "指定路径不是普通文件。")
+            anchor_for_meta = cache_cand
 
         source = "cache" if binding.local is None else "local"
         cached = binding.local is None
@@ -1435,7 +1555,7 @@ class DriveAccess:
                 root,
                 binding,
                 parts,
-                primary if local_info is not None else None,
+                anchor_for_meta,
                 size_cap=self.max_read_bytes,
             )
             if hydrated_source == "verified_empty":
@@ -1556,9 +1676,11 @@ class DriveAccess:
                 "mtime_iso": _mtime_iso(info.st_mtime_ns),
             }
 
-        target = self._path(binding, parts, allow_missing=(binding.local is None))
+        target = self._path(binding, parts, allow_missing=True)
         exists_locally = target.exists()
         info_stat: os.stat_result | None = None
+        cache_target: Path | None = None
+        cache_stat: os.stat_result | None = None
         if exists_locally:
             try:
                 info_stat = target.lstat()
@@ -1566,43 +1688,65 @@ class DriveAccess:
                 _fail("local_unavailable", "无法读取目标文件属性。")
             if not stat.S_ISREG(info_stat.st_mode) and not stat.S_ISDIR(info_stat.st_mode):
                 _fail("not_file", "目标不是普通文件或目录。")
+        if binding.local is not None:
+            cache_target = self._path(binding, parts, cache=True, allow_missing=True)
+            if cache_target.exists():
+                try:
+                    cache_stat = cache_target.lstat()
+                except OSError:
+                    cache_stat = None
 
         meta: dict[str, Any] | None = None
         client_queried = False
+        anchor = target if exists_locally else (cache_target if cache_stat is not None else None)
         if query_client:
             try:
-                meta = self._metadata(binding, parts, target if exists_locally else None, allow_dir=True)
+                meta = self._metadata(binding, parts, anchor, allow_dir=True)
                 client_queried = True
             except AccessError as exc:
                 if exc.code not in {"client_unavailable", "client_http_error", "client_response"}:
                     raise
 
-        if not exists_locally and meta is None:
+        if not exists_locally and cache_stat is None and meta is None:
             _fail("not_found", "指定的本地或客户端缓存条目暂不存在。")
 
-        is_dir = (stat.S_ISDIR(info_stat.st_mode) if info_stat is not None else bool(meta and meta.get("isDir")))
+        ref_stat = info_stat if info_stat is not None else cache_stat
+        is_dir = (stat.S_ISDIR(ref_stat.st_mode) if ref_stat is not None else bool(meta and meta.get("isDir")))
         ext = None if is_dir else _effective_extension(parts[-1])
         local_size = (None if is_dir else info_stat.st_size) if info_stat is not None else None
         remote_size = (None if is_dir else meta.get("size")) if meta is not None else None
         state = meta.get("state") if meta is not None and _integer(meta.get("state"), 0, 4) else None
         is_placeholder = bool(not is_dir and (local_size in {0, None}) and isinstance(remote_size, int) and remote_size > 0)
-        has_ads = bool(exists_locally and not is_dir and self._read_docid(target) is not None)
+        has_ads = bool(
+            not is_dir
+            and anchor is not None
+            and self._read_docid(anchor) is not None
+        )
 
         sha256: str | None = None
         hash_cap = self.max_binary_bytes if binding.allow_binary else self.max_read_bytes
-        if (
-            compute_sha256
-            and not is_dir
-            and info_stat is not None
-            and not is_placeholder
-            and info_stat.st_size <= hash_cap
-        ):
-            _, sha256 = self._stream_hash_path(
-                target,
-                lambda: self._path(binding, parts),
-                hash_cap,
-            )
+        if compute_sha256 and not is_dir:
+            if info_stat is not None and not is_placeholder and info_stat.st_size <= hash_cap:
+                _, sha256 = self._stream_hash_path(
+                    target,
+                    lambda: self._path(binding, parts),
+                    hash_cap,
+                )
+            elif (
+                cache_target is not None
+                and cache_stat is not None
+                and stat.S_ISREG(cache_stat.st_mode)
+                and meta is not None
+                and cache_stat.st_size == remote_size
+                and cache_stat.st_size <= hash_cap
+            ):
+                _, sha256 = self._stream_hash_path(
+                    cache_target,
+                    lambda: self._path(binding, parts, cache=True),
+                    hash_cap,
+                )
 
+        mtime_ref = info_stat if info_stat is not None else cache_stat
         return {
             "ok": True,
             "root": root,
@@ -1612,8 +1756,8 @@ class DriveAccess:
             "type": "directory" if is_dir else "file",
             "exists_locally": exists_locally,
             "extension": ext,
-            "size": local_size,
-            "mtime_iso": _mtime_iso(info_stat.st_mtime_ns) if info_stat is not None else None,
+            "size": local_size if local_size is not None else (None if is_dir or cache_stat is None else cache_stat.st_size),
+            "mtime_iso": _mtime_iso(mtime_ref.st_mtime_ns) if mtime_ref is not None else None,
             "sha256": sha256,
             "has_docid_ads": has_ads,
             "text_readable": bool(ext in binding.text_extensions) if ext is not None else False,
@@ -1705,9 +1849,17 @@ class DriveAccess:
                 "note": "cache_only 目录直接核验客户端缓存实体与客户端元数据；未独立登录远端服务端核验。",
             }
 
-        local_path = self._path(binding, parts)
-        local = self._file_status(binding, parts)
-        meta = self._metadata(binding, parts, local_path)
+        local_path = self._path(binding, parts, allow_missing=True)
+        if local_path.exists():
+            local = self._file_status(binding, parts)
+            anchor: Path | None = local_path
+        else:
+            cache_probe = self._path(binding, parts, cache=True, allow_missing=True)
+            if not cache_probe.exists():
+                _fail("not_found", "指定的本地文件暂不存在。")
+            local = {"exists": False, "size": None, "sha256": None}
+            anchor = cache_probe
+        meta = self._metadata(binding, parts, anchor)
         cache = self._file_status(binding, parts, cache=True, hash_content=meta is not None)
         state = meta.get("state") if meta else None
         if not _integer(state, 0, 4):
@@ -2087,6 +2239,13 @@ class DriveAccess:
         if expected_sha256 is None:
             self._check_write_parent(root, binding, parts, parent_identity)
             target = self._path(binding, parts, allow_missing=True)
+            if binding.local is not None and not target.exists():
+                cache_existing = self._path(binding, parts, cache=True, allow_missing=True)
+                if cache_existing.exists():
+                    _fail(
+                        "cache_exists_unmirrored",
+                        "客户端缓存中已存在同名云端文件但本地同步目录尚未生成占位，禁止按新文件直接创建以免产生冲突副本。",
+                    )
             try:
                 with target.open("xb") as stream:
                     created = os.fstat(stream.fileno())
@@ -2404,6 +2563,13 @@ class DriveAccess:
             if expected_sha256 is None:
                 self._check_write_parent(root, binding, dest_parts, parent_identity)
                 target = self._path(binding, dest_parts, allow_missing=True)
+                if binding.local is not None and not target.exists():
+                    cache_existing = self._path(binding, dest_parts, cache=True, allow_missing=True)
+                    if cache_existing.exists():
+                        _fail(
+                            "cache_exists_unmirrored",
+                            "客户端缓存中已存在同名云端文件但本地同步目录尚未生成占位，禁止按新文件转入以免产生冲突副本。",
+                        )
                 try:
                     with staged.open("rb") as s_in, target.open("xb") as t_out:
                         created = os.fstat(t_out.fileno())
@@ -2513,8 +2679,9 @@ class DriveAccess:
             _fail("already_exists", "导出目标文件已存在；为保全既有文件，请指定新的目标相对路径。")
 
         size_cap = self.max_binary_bytes if is_binary else self.max_read_bytes
-        primary = self._path(binding, parts, allow_missing=(binding.local is None))
+        primary = self._path(binding, parts, allow_missing=True)
         local_info: os.stat_result | None = None
+        anchor_for_export: Path | None = None
         if primary.exists():
             try:
                 local_info = primary.lstat()
@@ -2522,8 +2689,18 @@ class DriveAccess:
                 _fail("local_unavailable", "源云盘文件暂不可访问。")
             if not stat.S_ISREG(local_info.st_mode):
                 _fail("not_file", "源路径不是普通文件。")
+            anchor_for_export = primary
         elif binding.local is not None:
-            _fail("not_found", "指定的源云盘文件暂不存在。")
+            cache_cand = self._path(binding, parts, cache=True, allow_missing=True)
+            if not cache_cand.exists():
+                _fail("not_found", "指定的源云盘文件暂不存在。")
+            try:
+                c_stat = cache_cand.lstat()
+            except OSError:
+                _fail("local_unavailable", "源缓存文件暂不可访问。")
+            if not stat.S_ISREG(c_stat.st_mode):
+                _fail("not_file", "源路径不是普通文件。")
+            anchor_for_export = cache_cand
 
         source = "cache" if binding.local is None else "local"
         cached = binding.local is None
@@ -2534,7 +2711,7 @@ class DriveAccess:
                 root,
                 binding,
                 parts,
-                primary if local_info is not None else None,
+                anchor_for_export,
                 size_cap=size_cap,
             )
             if hydrated_source == "verified_empty":

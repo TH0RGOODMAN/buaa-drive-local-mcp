@@ -265,13 +265,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             cmd_body = (
                 "@echo off\r\n"
                 "setlocal\r\n"
+                "chcp 65001 >nul\r\n"
                 "set \"PYTHONIOENCODING=utf-8\"\r\n"
                 "set \"PYTHONUTF8=1\"\r\n"
                 "set \"PYTHONDONTWRITEBYTECODE=1\"\r\n"
                 f"{cmd_quote(sys.executable)} -m {module_name} --state-dir {cmd_quote(str(storage))} {tail}\r\n"
                 "exit /b %ERRORLEVEL%\r\n"
             )
-            with (storage / name).open("x", encoding="utf-8") as stream:
+            with (storage / name).open("x", encoding="utf-8", newline="") as stream:
                 stream.write(cmd_body)
 
         py = ps_quote(sys.executable)

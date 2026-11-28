@@ -3,5 +3,5 @@ from __future__ import annotations
 
 from .core import AccessError, DriveAccess, load_config
 
-__version__ = "0.3.0a1"
+__version__ = "0.3.0a2"
 __all__ = ["__version__", "AccessError", "DriveAccess", "load_config"]
